@@ -63,12 +63,22 @@ describe("GitHostComponentApi and GitHostPipelineIdentity", () => {
   test("type-checks component modules, operations, and pipeline identity", () => {
     type Api = GitHostComponentApi;
     type StandardFunction = "create" | "get" | "list" | "update" | "remove";
-    type RepositoryOperation = "archiveLink" | "checkRuns" | "sourceWriteAccess" | "dispatchLockPreparation" | "commitSource";
+    type RepositoryOperation = "archiveLink" | "checkRuns" | "defaultBranchHead" | "sourceWriteAccess" | "dispatchLockPreparation" | "commitSource";
     type FoundPullRequest = Extract<FunctionReturnType<Api["pullRequests"]["get"]>, { status: "found" }>["resource"];
 
     expectTypeOf<keyof Api>().toEqualTypeOf<"connection" | "organizations" | "repositories" | "pullRequests">();
     expectTypeOf<keyof Api["repositories"]>().toEqualTypeOf<StandardFunction | RepositoryOperation>();
     expectTypeOf<FunctionArgs<Api["repositories"]["checkRuns"]>["ref"]>().toEqualTypeOf<string>();
+    // A call may leave out `pin` and `deletions`: an object without them is the arguments' own.
+    type HeadArgs = Pick<FunctionArgs<Api["repositories"]["defaultBranchHead"]>, "pin">;
+    expectTypeOf<Record<never, never>>().toExtend<HeadArgs>();
+    expectTypeOf<Required<HeadArgs>>().toEqualTypeOf<{ pin: { repositoryImmutableId: string; ownerImmutableId: string } }>();
+    expectTypeOf<FunctionReturnType<Api["repositories"]["defaultBranchHead"]>>().toEqualTypeOf<
+      { status: "found"; branch: string; headCommit: string } | { status: "missing" } | { status: "refused"; reason: string }
+    >();
+    type CommitChanges = Pick<FunctionArgs<Api["repositories"]["commitSource"]>, "files" | "deletions">;
+    expectTypeOf<{ files: Array<{ path: string; contents: string }> }>().toExtend<CommitChanges>();
+    expectTypeOf<Required<CommitChanges>>().toEqualTypeOf<{ files: Array<{ path: string; contents: string }>; deletions: Array<{ path: string }> }>();
     expectTypeOf<FoundPullRequest["state"]>().toEqualTypeOf<"open" | "closed" | "merged">();
 
     const identity: GitHostPipelineIdentity = {
@@ -202,6 +212,7 @@ describe("what a grant on a git host is checked against", () => {
     expect(Object.entries(definitions).map(([name, { requires, authorizeOn, idArguments }]) => ({ name, requires, authorizeOn, idArguments }))).toEqual([
       { name: "archiveLink", requires: "read", authorizeOn: "resource", idArguments: [] },
       { name: "checkRuns", requires: "read", authorizeOn: "resource", idArguments: [] },
+      { name: "defaultBranchHead", requires: "read", authorizeOn: "resource", idArguments: [] },
       { name: "sourceWriteAccess", requires: "read", authorizeOn: "resource", idArguments: [] },
       { name: "dispatchLockPreparation", requires: "write-source", authorizeOn: "resource", idArguments: [] },
       { name: "commitSource", requires: "write-source", authorizeOn: "resource", idArguments: [] },

@@ -1,0 +1,154 @@
+import { Data, Effect, Option, pipe, Record, Schema } from "effect";
+import { gitHost } from "./git-host";
+
+/** The platform's `Resources` service as a step reaches it: one resource function of the connector a declared resource is bound to. */
+export interface ResourceCalls<Failure> {
+  call(input: {
+    readonly resource: string;
+    readonly module: string;
+    readonly function: string;
+    readonly args: Readonly<Record<string, unknown>>;
+  }): Effect.fn.Return<unknown, Failure>;
+}
+
+export type Refused = { readonly status: "refused"; readonly reason: string };
+
+export class InvalidGitHostAnswer extends Data.TaggedError("InvalidGitHostAnswer")<{
+  readonly operation: string;
+}> {}
+
+/** The host's lasting ids of a repository and its owner, which a grant pinned to the repository checks. */
+export interface RepositoryPin {
+  readonly repositoryImmutableId: string;
+  readonly ownerImmutableId: string;
+}
+
+const refused = Schema.Struct({ status: Schema.Literal("refused"), reason: Schema.String });
+const missing = Schema.Struct({ status: Schema.Literal("missing") });
+
+const getAnswer = Schema.Union([
+  Schema.Struct({
+    status: Schema.Literal("found"),
+    resource: Schema.Struct({
+      id: Schema.String,
+      immutableId: Schema.String,
+      ownerImmutableId: Schema.String,
+      organization: Schema.String,
+      name: Schema.String,
+      visibility: Schema.Literals(["public", "private"]),
+      defaultBranch: Schema.String,
+      protected: Schema.Boolean,
+      url: Schema.String,
+    }),
+  }),
+  missing,
+  refused,
+]);
+/** What the client's `get` answers: the repository the binding names, or why not. */
+export type GetRepositoryAnswer = typeof getAnswer.Type;
+
+const defaultBranchHeadAnswer = Schema.Union([
+  Schema.Struct({ status: Schema.Literal("found"), branch: Schema.String, headCommit: Schema.String }),
+  missing,
+  refused,
+]);
+export type DefaultBranchHeadAnswer = typeof defaultBranchHeadAnswer.Type;
+
+const archiveLinkAnswer = Schema.Union([
+  pipe(
+    Schema.Struct({
+      status: Schema.Literal("issued"),
+      url: Schema.String.check(Schema.isPattern(/^https:\/\//)),
+      /** When the address stops working, unix ms; none for one that has no end. */
+      maybeExpiresAt: Schema.OptionFromNullOr(Schema.Finite),
+    }),
+    Schema.encodeKeys({ maybeExpiresAt: "expiresAt" }),
+  ),
+  missing,
+  refused,
+]);
+/** What the client's `archiveLink` answers: a connector's answer, with an `Option` for when the address expires. */
+export type ArchiveLinkAnswer = typeof archiveLinkAnswer.Type;
+
+/** What a commit takes as a connector gets it: each file's bytes base64-encoded, and every deletion by its path. */
+const commitSourceRequest = Schema.Struct({
+  repositoryImmutableId: Schema.String,
+  ownerImmutableId: Schema.String,
+  branch: Schema.String,
+  expectedHead: Schema.String,
+  title: Schema.String,
+  files: Schema.Array(pipe(Schema.Struct({ path: Schema.String, bytes: Schema.Uint8ArrayFromBase64 }), Schema.encodeKeys({ bytes: "contents" }))),
+  deletions: Schema.Array(Schema.Struct({ path: Schema.String })),
+});
+/** One commit as the client takes it: the repository's pin, the head it was built on, and its changes. */
+export interface CommitSourceInput {
+  readonly pin: RepositoryPin;
+  readonly branch: string;
+  readonly expectedHead: string;
+  readonly title: string;
+  readonly files: ReadonlyArray<{ readonly path: string; readonly bytes: Uint8Array }>;
+  readonly deletions: ReadonlyArray<{ readonly path: string }>;
+}
+
+const commitSourceAnswer = Schema.Union([
+  Schema.Struct({ status: Schema.Literal("committed"), commit: Schema.String }),
+  Schema.Struct({ status: Schema.Literal("conflict") }),
+  missing,
+  refused,
+]);
+export type CommitSourceAnswer = typeof commitSourceAnswer.Type;
+
+/**
+ * The arguments `commitSource` sends for `input`, as a connector gets them. A caller that must stay within a limit on a
+ * call's size (an organization's cap on a resource call's arguments) measures these, which are exactly what is sent. Pure.
+ */
+export const commitSourceArguments = (input: CommitSourceInput): Readonly<Record<string, unknown>> =>
+  Schema.encodeSync(commitSourceRequest)({
+    repositoryImmutableId: input.pin.repositoryImmutableId,
+    ownerImmutableId: input.pin.ownerImmutableId,
+    branch: input.branch,
+    expectedHead: input.expectedHead,
+    title: input.title,
+    files: input.files,
+    deletions: input.deletions,
+  });
+
+/**
+ * A repository's typed client for a workflow step: the organization resolves the declared resource name to the repository
+ * it bound, so no call names the repository's id. Reads under a grant pinned to the repository's immutable id pass `pin`.
+ */
+export const gitHostClient = <Failure>(calls: ResourceCalls<Failure>, resource: string) => {
+  const module = gitHost.resourceTypes.repository.module;
+  const ask = <A, I>(operation: string, args: Readonly<Record<string, unknown>>, answer: Schema.Codec<A, I>) =>
+    Effect.flatMap(
+      Effect.gen(() => calls.call({ resource, module, function: operation, args })),
+      (raw) => Schema.decodeUnknownEffect(answer)(raw).pipe(Effect.mapError(() => new InvalidGitHostAnswer({ operation }))),
+    );
+  /** A read's `pin`: given only under a grant pinned to the repository's immutable id. */
+  const pinned = (maybePin: Option.Option<RepositoryPin>) => Record.getSomes({ pin: Option.map(maybePin, (pin) => ({ ...pin })) });
+
+  return {
+    /** The bound repository, with the immutable ids a commit and a pinned read name. */
+    *get(): Effect.fn.Return<GetRepositoryAnswer, Failure | InvalidGitHostAnswer> {
+      return yield* ask("get", {}, getAnswer);
+    },
+    /** The default branch's name and its head commit now: the `branch` and `expectedHead` of a commit built on this read. */
+    *defaultBranchHead(maybePin: Option.Option<RepositoryPin>): Effect.fn.Return<DefaultBranchHeadAnswer, Failure | InvalidGitHostAnswer> {
+      return yield* ask("defaultBranchHead", pinned(maybePin), defaultBranchHeadAnswer);
+    },
+    /**
+     * A short-lived address of the whole tree at `ref` as a gzipped tarball. Anyone holding the address can download the
+     * tree until it expires, so it never goes in a log or a persisted output.
+     */
+    *archiveLink(ref: string, maybePin: Option.Option<RepositoryPin>): Effect.fn.Return<ArchiveLinkAnswer, Failure | InvalidGitHostAnswer> {
+      return yield* ask("archiveLink", { ref, ...pinned(maybePin) }, archiveLinkAnswer);
+    },
+    /**
+     * Appends one commit to `branch` only while its head is still `expectedHead`: `conflict` when anyone wrote since, and
+     * nothing is committed. A deletion of a path the branch doesn't hold at `expectedHead` is refused, and so is the commit.
+     */
+    *commitSource(input: CommitSourceInput): Effect.fn.Return<CommitSourceAnswer, Failure | InvalidGitHostAnswer> {
+      return yield* ask("commitSource", commitSourceArguments(input), commitSourceAnswer);
+    },
+  };
+};

@@ -4,7 +4,8 @@ The Jive resource provider for git hosts. It defines what every git host looks l
 (organizations, the repositories in them and their pull requests), the fields each one takes and returns, the permissions a grant can give
 on it, and the functions a connector exposes for it. A connector for a real system, such as `jive-connector-github`,
 implements it, so an organization's workflows reach every git host the same way, and the Jive app shows the same names
-for these resources on every git host connector's page.
+for these resources on every git host connector's page. It also ships a typed client a workflow step calls
+([Workflow steps](#workflow-steps)).
 
 This package extends [`jive-abstract-resource-provider`](https://www.npmjs.com/package/jive-abstract-resource-provider),
 which provides `defineResourceProvider`, `defineResourceType`, `segmentedId`, and the `jive-resource-provider` CLI.
@@ -16,7 +17,7 @@ Signing in, the gate that checks every call, and `defineConnector` belong to
 | Type | Label | Module | Is | Permissions |
 | --- | --- | --- | --- | --- |
 | `organization` | Organizations | `organizations` | An organization on the host that owns repositories | `read` (get, list), `administer` (create, update, remove) |
-| `repository` | Repositories | `repositories` | A git repository, created with its default branch protected | `read` (get, list, `archiveLink`, `checkRuns`, `sourceWriteAccess`), `provision` (create), `administer` (update, remove), `write-source` (`dispatchLockPreparation`, `commitSource`) |
+| `repository` | Repositories | `repositories` | A git repository, created with its default branch protected | `read` (get, list, `archiveLink`, `checkRuns`, `defaultBranchHead`, `sourceWriteAccess`), `provision` (create), `administer` (update, remove), `write-source` (`dispatchLockPreparation`, `commitSource`) |
 | `pullRequest` | Pull requests | `pullRequests` | A proposal to merge one branch of a repository into another | `read` (get, list), `write-source` (create, update, remove) |
 
 An organization's id is its name. A repository's id is `<organization>/<name>`. The first part identifies the owner.
@@ -99,7 +100,87 @@ It needs `read` on the repository, as `archiveLink` does. Either grant works:
   The connector checks that the host's repository and owner ids and the repository's owner and name still match before
   it reads, and answers `missing` when they don't.
 
+### Editing files on the default branch
+
+A workflow step that edits files in a repository reads the default branch's head, reads the tree at that commit, and
+writes one commit on that head only if nobody wrote since. It declares the repository with `read` and `write-source`.
+
+1. `repositories.defaultBranchHead({ id, pin })` answers `{ status: "found", branch, headCommit }`: the default
+   branch's name and the commit at its head now. A repository with no commit yet, or none of that name, is `missing`.
+   It needs `read`, under the same two grants as `checkRuns`: on the repository's id, or pinned to its immutable id,
+   with the call passing `pin: { repositoryImmutableId, ownerImmutableId }`.
+2. `repositories.archiveLink({ id, ref: headCommit, pin })` answers a short-lived address of the whole tree at that
+   commit, so every file the step reads is of one commit.
+3. `repositories.commitSource({ id, repositoryImmutableId, ownerImmutableId, branch, expectedHead: headCommit, title, files, deletions })`
+   appends one commit to the default branch, only while its head is still `expectedHead`. It needs `write-source`
+   pinned to the repository's immutable id.
+   - `files` are `{ path, contents }`, each replacing or adding the whole file at `path`, with `contents` in base64.
+   - `deletions` are `{ path }`, each deleting the file at `path`. It may be left out.
+   - A commit may hold both, or either alone. A connector states its own limits on how many changes and how much
+     content one commit holds, and refuses a path the host can't take or one named twice across the two lists.
+
+```ts
+const head = await ctx.runAction(components.github.repositories.defaultBranchHead, { connection, caller, id: "acme/skills", pin });
+// { status: "found", branch: "main", headCommit: "f085c97…" }
+const written = await ctx.runAction(components.github.repositories.commitSource, {
+  connection,
+  caller,
+  id: "acme/skills",
+  ...pin,
+  branch: head.branch,
+  expectedHead: head.headCommit,
+  title: "Retire the old guide",
+  files: [{ path: "guide/SKILL.md", contents: "IyBHdWlkZQo=" }],
+  deletions: [{ path: "guide/old.md" }],
+});
+// { status: "committed", commit: "9b1e2c4…" }
+// { status: "conflict" }: the branch moved since the head was read, or the default branch is another; read the head again
+// { status: "missing" }: no such repository, or one that no longer matches the pin
+// { status: "refused", reason: "…" }: no grant, invalid changes, or a deletion of a path the branch doesn't have at expectedHead
+```
+
+A deletion of a path the branch doesn't have at `expectedHead` refuses the whole commit and commits nothing, as an
+invalid path does. It is not a `conflict`: the head is the one the caller read, so reading it again would answer the
+same commit, and the same tree without that path.
+
 The definition is in `src/internal/public/git-host.ts`.
+
+## Workflow steps
+
+A workflow step reaches a repository through the platform's `Resources.Resources` service and this package's typed
+client. The workflow declares the repository by a name of its own, and the organization binds that name to one
+repository, so no call names the repository's id.
+
+```ts
+import { Resources } from "@jive-sh/workflow-platform";
+import { gitHostClient } from "jive-resource-provider-git-host";
+
+const resources = { skills: { provider: "git-host", type: "repository", permissions: ["read", "write-source"] } };
+const access = { services: [Resources.Resources], resources: ["skills"] };
+
+// Inside the step's run generator
+const repository = gitHostClient(yield* Resources.Resources, "skills");
+const found = yield* repository.get();
+const head = yield* repository.defaultBranchHead(Option.none());
+```
+
+| Method | Answers |
+| --- | --- |
+| `get()` | `found` with the bound repository, its `immutableId` and `ownerImmutableId` included, or `missing` |
+| `defaultBranchHead(maybePin)` | `found` with `branch` and `headCommit`, or `missing` |
+| `archiveLink(ref, maybePin)` | `issued` with the tarball's `url` and `maybeExpiresAt`, none for an address with no end, or `missing` |
+| `commitSource({ pin, branch, expectedHead, title, files, deletions })` | `committed` with the new `commit`, `conflict`, or `missing` |
+
+Each can also answer `refused` with a reason. An answer outside the contract fails with `InvalidGitHostAnswer`.
+
+- A read passes `Option.some(pin)` only under a grant pinned to the repository's immutable id; under a grant on its name
+  it passes `Option.none()`.
+- `commitSource` takes each file as `{ path, bytes }`, a `Uint8Array`, and sends it base64-encoded as `contents`. Its
+  `pin` is the repository's `immutableId` and `ownerImmutableId`, which `get` answers.
+- `commitSourceArguments(input)` answers exactly the arguments `commitSource` sends. A caller that must stay within a
+  cap on a call's size, such as an organization's cap on a resource call's arguments, measures these.
+- The `url` of `archiveLink` lets anyone holding it download the tree until it expires, so keep it out of logs and
+  persisted workflow outputs.
 
 ## Implementing it
 

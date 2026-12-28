@@ -163,6 +163,17 @@ export const gitHost = defineResourceProvider({
           ),
           requires: "read",
         },
+        /**
+         * The default branch's name and the commit at its head now: the `branch` and `expectedHead` a `commitSource` built on
+         * this read passes, and the ref an `archiveLink` of that tree names. A repository with no commit yet is missing. A
+         * pinned read verifies both immutable IDs and the repository's current owner and name before it reads.
+         */
+        defaultBranchHead: {
+          ...OPERATION_DEFAULTS,
+          args: { pin: v.optional(repositoryPin) },
+          returns: v.union(v.object({ status: v.literal("found"), branch: v.string(), headCommit: v.string() }), v.object({ status: v.literal("missing") })),
+          requires: "read",
+        },
         /** Read-only probe of the connected account's source-write access to the pinned repository. */
         sourceWriteAccess: {
           ...OPERATION_DEFAULTS,
@@ -188,7 +199,12 @@ export const gitHost = defineResourceProvider({
           ),
           requires: "write-source",
         },
-        /** Appends one commit to the pinned repository when the branch still has the prepared head. */
+        /**
+         * Appends one commit to the pinned repository when the branch still has the prepared head. The commit adds or
+         * replaces each of `files` and deletes each of `deletions`, together or either alone. A deletion of a path the
+         * branch doesn't have at `expectedHead` refuses the whole commit, as an invalid path does: the head matched, so
+         * reading it again would answer the same.
+         */
         commitSource: {
           ...OPERATION_DEFAULTS,
           args: {
@@ -198,6 +214,7 @@ export const gitHost = defineResourceProvider({
             expectedHead: v.string(),
             title: v.string(),
             files: v.array(v.object({ path: v.string(), contents: v.string() })),
+            deletions: v.optional(v.array(v.object({ path: v.string() }))),
           },
           returns: v.union(
             v.object({ status: v.literal("committed"), commit: v.string() }),
