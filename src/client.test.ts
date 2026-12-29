@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { Effect, Option, Result, Schema } from "effect";
-import { commitSourceArguments, gitHostClient } from "./index";
+import { commitSourceArguments, gitHostClient, gitHostPullRequestClient } from "./index";
 
 /** What a connector answers, as JSON writes it: a null where a client has none. */
 const parseAnswer = Schema.decodeSync(Schema.fromJsonString(Schema.Unknown));
@@ -112,4 +112,128 @@ test.each([
   };
   const result = await Effect.runPromise(Option.getOrThrow(Option.fromUndefinedOr(calls[operation]))());
   expect(Result.isFailure(result) && result.failure).toMatchObject({ _tag: "InvalidGitHostAnswer", operation });
+});
+
+test("reads check runs with optional pin and decodes null fields as Option", async () => {
+  const client = answering(
+    Option.some({ resource: "skills", module: "repositories", function: "checkRuns", args: { ref: head, pin } }),
+    parseAnswer('{"status":"found","runs":[{"name":"ci","status":"completed","conclusion":"success","title":null,"summary":"ok"}]}'),
+  );
+  expect(await run(() => client.checkRuns(head, Option.some(pin)))).toEqual(
+    Result.succeed({
+      status: "found",
+      runs: [{ name: "ci", status: "completed", maybeConclusion: Option.some("success"), maybeTitle: Option.none(), maybeSummary: Option.some("ok") }],
+    }),
+  );
+});
+
+const answeringPr = (maybeExpected: Option.Option<unknown>, answer: unknown) =>
+  gitHostPullRequestClient(
+    {
+      *call(input) {
+        if (Option.isSome(maybeExpected)) expect<unknown>(input).toStrictEqual(maybeExpected.value);
+        return answer;
+      },
+    },
+    "pr",
+  );
+
+test("reads a pull request, its files, posts a comment, and merges with expectedHeadCommit", async () => {
+  const prAnswer = parseAnswer(
+    `{"status":"found","resource":{"id":"acme/site/12","organization":"acme","repository":"site","number":12,"title":"Bump effect","body":null,"state":"open","draft":false,"head":"renovate/effect","headCommit":"${head}","base":"main","author":"renovate[bot]","labels":["dependencies"],"url":"https://github.com/acme/site/pull/12"}}`,
+  );
+  const prClient = answeringPr(Option.some({ resource: "pr", module: "pullRequests", function: "get", args: {} }), prAnswer);
+  expect(await run(() => prClient.get())).toEqual(
+    Result.succeed({
+      status: "found",
+      resource: {
+        id: "acme/site/12",
+        organization: "acme",
+        repository: "site",
+        number: 12,
+        title: "Bump effect",
+        maybeBody: Option.none(),
+        state: "open",
+        draft: false,
+        head: "renovate/effect",
+        headCommit: head,
+        base: "main",
+        maybeAuthor: Option.some("renovate[bot]"),
+        labels: ["dependencies"],
+        url: "https://github.com/acme/site/pull/12",
+      },
+    }),
+  );
+
+  const filesClient = answeringPr(
+    Option.some({ resource: "pr", module: "pullRequests", function: "files", args: {} }),
+    parseAnswer(
+      `{"status":"found","headCommit":"${head}","files":[{"path":"package.json","status":"modified","additions":1,"deletions":1,"changes":2,"patch":"@@ -1 +1 @@","previousPath":null}]}`,
+    ),
+  );
+  expect(await run(() => filesClient.files())).toEqual(
+    Result.succeed({
+      status: "found",
+      headCommit: head,
+      files: [
+        {
+          path: "package.json",
+          status: "modified",
+          additions: 1,
+          deletions: 1,
+          changes: 2,
+          maybePatch: Option.some("@@ -1 +1 @@"),
+          maybePreviousPath: Option.none(),
+        },
+      ],
+    }),
+  );
+
+  const commentClient = answeringPr(Option.some({ resource: "pr", module: "pullRequests", function: "comment", args: { body: "Needs manual review" } }), {
+    status: "commented",
+    commentId: "77",
+    url: "https://github.com/acme/site/pull/12#issuecomment-77",
+  });
+  expect(await run(() => commentClient.comment("Needs manual review"))).toEqual(
+    Result.succeed({ status: "commented", commentId: "77", url: "https://github.com/acme/site/pull/12#issuecomment-77" }),
+  );
+
+  const mergeClient = answeringPr(
+    Option.some({
+      resource: "pr",
+      module: "pullRequests",
+      function: "merge",
+      args: { expectedHeadCommit: head, method: "squash", commitTitle: "Bump effect (#12)" },
+    }),
+    { status: "merged", commit: "9".repeat(40) },
+  );
+  expect(
+    await run(() =>
+      mergeClient.merge({
+        expectedHeadCommit: head,
+        maybeMethod: Option.some("squash"),
+        maybeCommitTitle: Option.some("Bump effect (#12)"),
+        maybeCommitMessage: Option.none(),
+      }),
+    ),
+  ).toEqual(Result.succeed({ status: "merged", commit: "9".repeat(40) }));
+
+  for (const answer of [
+    { status: "conflict", reason: "Head branch was modified" },
+    { status: "notMergeable", reason: "Required status check is expected" },
+    { status: "missing" },
+    { status: "refused", reason: "no grant" },
+  ] as const) {
+    const client = answeringPr(Option.none(), answer);
+    expect(
+      await run(() =>
+        client.merge({
+          expectedHeadCommit: head,
+          maybeMethod: Option.none(),
+          maybeCommitTitle: Option.none(),
+          maybeCommitMessage: Option.none(),
+        }),
+      ),
+    ).toEqual(Result.succeed(answer));
+  }
 });

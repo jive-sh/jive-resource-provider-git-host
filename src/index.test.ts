@@ -64,10 +64,12 @@ describe("GitHostComponentApi and GitHostPipelineIdentity", () => {
     type Api = GitHostComponentApi;
     type StandardFunction = "create" | "get" | "list" | "update" | "remove";
     type RepositoryOperation = "archiveLink" | "checkRuns" | "defaultBranchHead" | "sourceWriteAccess" | "dispatchLockPreparation" | "commitSource";
+    type PullRequestOperation = "files" | "comment" | "merge";
     type FoundPullRequest = Extract<FunctionReturnType<Api["pullRequests"]["get"]>, { status: "found" }>["resource"];
 
     expectTypeOf<keyof Api>().toEqualTypeOf<"connection" | "organizations" | "repositories" | "pullRequests">();
     expectTypeOf<keyof Api["repositories"]>().toEqualTypeOf<StandardFunction | RepositoryOperation>();
+    expectTypeOf<keyof Api["pullRequests"]>().toEqualTypeOf<StandardFunction | PullRequestOperation>();
     expectTypeOf<FunctionArgs<Api["repositories"]["checkRuns"]>["ref"]>().toEqualTypeOf<string>();
     // A call may leave out `pin` and `deletions`: an object without them is the arguments' own.
     type HeadArgs = Pick<FunctionArgs<Api["repositories"]["defaultBranchHead"]>, "pin">;
@@ -80,6 +82,26 @@ describe("GitHostComponentApi and GitHostPipelineIdentity", () => {
     expectTypeOf<{ files: Array<{ path: string; contents: string }> }>().toExtend<CommitChanges>();
     expectTypeOf<Required<CommitChanges>>().toEqualTypeOf<{ files: Array<{ path: string; contents: string }>; deletions: Array<{ path: string }> }>();
     expectTypeOf<FoundPullRequest["state"]>().toEqualTypeOf<"open" | "closed" | "merged">();
+    expectTypeOf<FoundPullRequest["author"]>().toEqualTypeOf<FoundPullRequest["body"]>();
+    expectTypeOf<FoundPullRequest["labels"]>().toEqualTypeOf<Array<string>>();
+    type MergeOptions = Pick<FunctionArgs<Api["pullRequests"]["merge"]>, "expectedHeadCommit" | "method" | "commitTitle" | "commitMessage">;
+    expectTypeOf<{ expectedHeadCommit: string }>().toExtend<MergeOptions>();
+    expectTypeOf<Required<MergeOptions>>().toEqualTypeOf<{
+      expectedHeadCommit: string;
+      method: "merge" | "squash" | "rebase";
+      commitTitle: string;
+      commitMessage: string;
+    }>();
+    expectTypeOf<FunctionReturnType<Api["pullRequests"]["merge"]>>().toEqualTypeOf<
+      | { status: "merged"; commit: string }
+      | { status: "conflict"; reason: string }
+      | { status: "notMergeable"; reason: string }
+      | { status: "missing" }
+      | { status: "refused"; reason: string }
+    >();
+    expectTypeOf<FunctionReturnType<Api["pullRequests"]["comment"]>>().toEqualTypeOf<
+      { status: "commented"; commentId: string; url: string } | { status: "missing" } | { status: "refused"; reason: string }
+    >();
 
     const identity: GitHostPipelineIdentity = {
       issuer: "https://token.actions.githubusercontent.com",
@@ -203,13 +225,15 @@ describe("what a grant on a git host is checked against", () => {
     expect(organization.requires).toEqual({ create: "administer", get: "read", list: "read", update: "administer", remove: "administer" });
     expect(repository.permissions).toEqual(["read", "provision", "administer", "write-source"]);
     expect(repository.requires).toEqual({ create: "provision", get: "read", list: "read", update: "administer", remove: "administer" });
-    expect(pullRequest.permissions).toEqual(["read", "write-source"]);
+    expect(pullRequest.permissions).toEqual(["read", "write-source", "comment", "merge"]);
     expect(pullRequest.requires).toEqual({ create: "write-source", get: "read", list: "read", update: "write-source", remove: "write-source" });
   });
 
-  test("each operation needs its permission on the repository its id names, and takes no other id", () => {
-    const definitions: Readonly<Record<string, OperationDefinition>> = repository.operations;
-    expect(Object.entries(definitions).map(([name, { requires, authorizeOn, idArguments }]) => ({ name, requires, authorizeOn, idArguments }))).toEqual([
+  test("each operation needs its permission on the resource its id names, and takes no other id", () => {
+    const repositoryDefinitions: Readonly<Record<string, OperationDefinition>> = repository.operations;
+    expect(
+      Object.entries(repositoryDefinitions).map(([name, { requires, authorizeOn, idArguments }]) => ({ name, requires, authorizeOn, idArguments })),
+    ).toEqual([
       { name: "archiveLink", requires: "read", authorizeOn: "resource", idArguments: [] },
       { name: "checkRuns", requires: "read", authorizeOn: "resource", idArguments: [] },
       { name: "defaultBranchHead", requires: "read", authorizeOn: "resource", idArguments: [] },
@@ -217,7 +241,14 @@ describe("what a grant on a git host is checked against", () => {
       { name: "dispatchLockPreparation", requires: "write-source", authorizeOn: "resource", idArguments: [] },
       { name: "commitSource", requires: "write-source", authorizeOn: "resource", idArguments: [] },
     ]);
+    const pullRequestDefinitions: Readonly<Record<string, OperationDefinition>> = pullRequest.operations;
+    expect(
+      Object.entries(pullRequestDefinitions).map(([name, { requires, authorizeOn, idArguments }]) => ({ name, requires, authorizeOn, idArguments })),
+    ).toEqual([
+      { name: "files", requires: "read", authorizeOn: "resource", idArguments: [] },
+      { name: "comment", requires: "comment", authorizeOn: "resource", idArguments: [] },
+      { name: "merge", requires: "merge", authorizeOn: "resource", idArguments: [] },
+    ]);
     expect(organization.operations).toEqual({});
-    expect(pullRequest.operations).toEqual({});
   });
 });

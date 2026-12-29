@@ -70,6 +70,21 @@ const archiveLinkAnswer = Schema.Union([
 /** What the client's `archiveLink` answers: a connector's answer, with an `Option` for when the address expires. */
 export type ArchiveLinkAnswer = typeof archiveLinkAnswer.Type;
 
+const checkRunSchema = pipe(
+  Schema.Struct({
+    name: Schema.String,
+    status: Schema.String,
+    maybeConclusion: Schema.OptionFromNullOr(Schema.String),
+    maybeTitle: Schema.OptionFromNullOr(Schema.String),
+    maybeSummary: Schema.OptionFromNullOr(Schema.String),
+  }),
+  Schema.encodeKeys({ maybeConclusion: "conclusion", maybeTitle: "title", maybeSummary: "summary" }),
+);
+export type CheckRun = typeof checkRunSchema.Type;
+
+const checkRunsAnswer = Schema.Union([Schema.Struct({ status: Schema.Literal("found"), runs: Schema.Array(checkRunSchema) }), missing, refused]);
+export type CheckRunsAnswer = typeof checkRunsAnswer.Type;
+
 /** What a commit takes as a connector gets it: each file's bytes base64-encoded, and every deletion by its path. */
 const commitSourceRequest = Schema.Struct({
   repositoryImmutableId: Schema.String,
@@ -97,6 +112,75 @@ const commitSourceAnswer = Schema.Union([
   refused,
 ]);
 export type CommitSourceAnswer = typeof commitSourceAnswer.Type;
+
+const pullRequestResource = pipe(
+  Schema.Struct({
+    id: Schema.String,
+    organization: Schema.String,
+    repository: Schema.String,
+    number: Schema.Int.check(Schema.isGreaterThan(0)),
+    title: Schema.String,
+    maybeBody: Schema.OptionFromNullOr(Schema.String),
+    state: Schema.Literals(["open", "closed", "merged"]),
+    draft: Schema.Boolean,
+    head: Schema.String,
+    headCommit: Schema.String,
+    base: Schema.String,
+    maybeAuthor: Schema.OptionFromNullOr(Schema.String),
+    labels: Schema.Array(Schema.String),
+    url: Schema.String,
+  }),
+  Schema.encodeKeys({ maybeBody: "body", maybeAuthor: "author" }),
+);
+
+const getPullRequestAnswer = Schema.Union([Schema.Struct({ status: Schema.Literal("found"), resource: pullRequestResource }), missing, refused]);
+export type GetPullRequestAnswer = typeof getPullRequestAnswer.Type;
+
+const pullRequestFileSchema = pipe(
+  Schema.Struct({
+    path: Schema.String,
+    status: Schema.Literals(["added", "removed", "modified", "renamed", "copied", "changed", "unchanged"]),
+    additions: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+    deletions: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+    changes: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+    maybePatch: Schema.OptionFromNullOr(Schema.String),
+    maybePreviousPath: Schema.OptionFromNullOr(Schema.String),
+  }),
+  Schema.encodeKeys({ maybePatch: "patch", maybePreviousPath: "previousPath" }),
+);
+export type PullRequestFile = typeof pullRequestFileSchema.Type;
+
+const pullRequestFilesAnswer = Schema.Union([
+  Schema.Struct({ status: Schema.Literal("found"), headCommit: Schema.String, files: Schema.Array(pullRequestFileSchema) }),
+  missing,
+  refused,
+]);
+export type PullRequestFilesAnswer = typeof pullRequestFilesAnswer.Type;
+
+const commentPullRequestAnswer = Schema.Union([
+  Schema.Struct({ status: Schema.Literal("commented"), commentId: Schema.String, url: Schema.String }),
+  missing,
+  refused,
+]);
+export type CommentPullRequestAnswer = typeof commentPullRequestAnswer.Type;
+
+export type MergeMethod = "merge" | "squash" | "rebase";
+
+export interface MergePullRequestInput {
+  readonly expectedHeadCommit: string;
+  readonly maybeMethod: Option.Option<MergeMethod>;
+  readonly maybeCommitTitle: Option.Option<string>;
+  readonly maybeCommitMessage: Option.Option<string>;
+}
+
+const mergePullRequestAnswer = Schema.Union([
+  Schema.Struct({ status: Schema.Literal("merged"), commit: Schema.String }),
+  Schema.Struct({ status: Schema.Literal("conflict"), reason: Schema.String }),
+  Schema.Struct({ status: Schema.Literal("notMergeable"), reason: Schema.String }),
+  missing,
+  refused,
+]);
+export type MergePullRequestAnswer = typeof mergePullRequestAnswer.Type;
 
 /**
  * The arguments `commitSource` sends for `input`, as a connector gets them. A caller that must stay within a limit on a
@@ -143,12 +227,53 @@ export const gitHostClient = <Failure>(calls: ResourceCalls<Failure>, resource: 
     *archiveLink(ref: string, maybePin: Option.Option<RepositoryPin>): Effect.fn.Return<ArchiveLinkAnswer, Failure | InvalidGitHostAnswer> {
       return yield* ask("archiveLink", { ref, ...pinned(maybePin) }, archiveLinkAnswer);
     },
+    /** Every check run the host lists for `ref` (a branch, tag or whole commit hash), never a partial list. */
+    *checkRuns(ref: string, maybePin: Option.Option<RepositoryPin>): Effect.fn.Return<CheckRunsAnswer, Failure | InvalidGitHostAnswer> {
+      return yield* ask("checkRuns", { ref, ...pinned(maybePin) }, checkRunsAnswer);
+    },
     /**
      * Appends one commit to `branch` only while its head is still `expectedHead`: `conflict` when anyone wrote since, and
      * nothing is committed. A deletion of a path the branch doesn't hold at `expectedHead` is refused, and so is the commit.
      */
     *commitSource(input: CommitSourceInput): Effect.fn.Return<CommitSourceAnswer, Failure | InvalidGitHostAnswer> {
       return yield* ask("commitSource", commitSourceArguments(input), commitSourceAnswer);
+    },
+  };
+};
+
+/** A pull request's typed client for a workflow step: the organization resolves the declared resource name to the pull request it bound. */
+export const gitHostPullRequestClient = <Failure>(calls: ResourceCalls<Failure>, resource: string) => {
+  const module = gitHost.resourceTypes.pullRequest.module;
+  const ask = <A, I>(operation: string, args: Readonly<Record<string, unknown>>, answer: Schema.Codec<A, I>) =>
+    Effect.flatMap(
+      Effect.gen(() => calls.call({ resource, module, function: operation, args })),
+      (raw) => Schema.decodeUnknownEffect(answer)(raw).pipe(Effect.mapError(() => new InvalidGitHostAnswer({ operation }))),
+    );
+
+  return {
+    /** Reads the bound pull request, open, closed or merged. */
+    *get(): Effect.fn.Return<GetPullRequestAnswer, Failure | InvalidGitHostAnswer> {
+      return yield* ask("get", {}, getPullRequestAnswer);
+    },
+    /** Reads every file changed by the bound pull request and the head commit they belong to. */
+    *files(): Effect.fn.Return<PullRequestFilesAnswer, Failure | InvalidGitHostAnswer> {
+      return yield* ask("files", {}, pullRequestFilesAnswer);
+    },
+    /** Posts a conversation comment on the bound pull request. */
+    *comment(body: string): Effect.fn.Return<CommentPullRequestAnswer, Failure | InvalidGitHostAnswer> {
+      return yield* ask("comment", { body }, commentPullRequestAnswer);
+    },
+    /** Merges the bound pull request under repository policy only while its head is still `expectedHeadCommit`. */
+    *merge(input: MergePullRequestInput): Effect.fn.Return<MergePullRequestAnswer, Failure | InvalidGitHostAnswer> {
+      const args = {
+        expectedHeadCommit: input.expectedHeadCommit,
+        ...Record.getSomes({
+          method: input.maybeMethod,
+          commitTitle: input.maybeCommitTitle,
+          commitMessage: input.maybeCommitMessage,
+        }),
+      };
+      return yield* ask("merge", args, mergePullRequestAnswer);
     },
   };
 };

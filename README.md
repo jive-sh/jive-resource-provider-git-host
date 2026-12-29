@@ -18,7 +18,7 @@ Signing in, the gate that checks every call, and `defineConnector` belong to
 | --- | --- | --- | --- | --- |
 | `organization` | Organizations | `organizations` | An organization on the host that owns repositories | `read` (get, list), `administer` (create, update, remove) |
 | `repository` | Repositories | `repositories` | A git repository, created with its default branch protected | `read` (get, list, `archiveLink`, `checkRuns`, `defaultBranchHead`, `sourceWriteAccess`), `provision` (create), `administer` (update, remove), `write-source` (`dispatchLockPreparation`, `commitSource`) |
-| `pullRequest` | Pull requests | `pullRequests` | A proposal to merge one branch of a repository into another | `read` (get, list), `write-source` (create, update, remove) |
+| `pullRequest` | Pull requests | `pullRequests` | A proposal to merge one branch of a repository into another | `read` (get, list, `files`), `write-source` (create, update, remove), `comment` (`comment`), `merge` (`merge`) |
 
 An organization's id is its name. A repository's id is `<organization>/<name>`. The first part identifies the owner.
 Access to the repository requires permission on the repository itself.
@@ -50,8 +50,23 @@ its pull requests.
 - `update({ id, changes: { title, body, state } })` changes its title or description, or closes (`"closed"`) or reopens
   (`"open"`) it. It never merges.
 - `remove` refuses: a host never deletes a pull request. Close it with `update` instead.
+- `files({ id })` reads every file changed by the pull request (`path`, `status`, `additions`, `deletions`, `changes`,
+  `patch`, `previousPath`) along with the `headCommit` they belong to. It needs `read`. A pull request whose files
+  change while they are read, or that exceeds the host's listing cap, is refused rather than answered partially.
+- `comment({ id, body })` posts a conversation comment on the pull request (never on a plain issue) and answers
+  `{ status: "commented", commentId, url }`, or `missing`. It needs `comment`, separate from `write-source` so an
+  escalation or review step can comment without permission to edit or close pull requests.
+- `merge({ id, expectedHeadCommit, method, commitTitle, commitMessage })` merges the pull request under repository
+  policy only while its head is still `expectedHeadCommit` (40 lowercase hex digits), preventing TOCTOU races between CI
+  verification and merge. It needs `merge`, separate from `write-source` and `comment`. It answers:
+  - `{ status: "merged", commit }` with the merge commit SHA;
+  - `{ status: "conflict", reason }` when the head commit moved or conflicts concurrently;
+  - `{ status: "notMergeable", reason }` when repository policy, required checks, merge conflicts, draft state, closed
+    state, or a disallowed merge method prevent merging;
+  - `{ status: "missing" }` when the pull request or repository no longer exists.
 
-A pull request returns a `state` of `open`, `closed` or `merged` and `headCommit`, the last head commit the host saw.
+A pull request returns a `state` of `open`, `closed` or `merged`, `headCommit` (the last head commit the host saw),
+`author` (the opening account's login, or `null` when absent), and `labels` (label names attached to the pull request).
 Read checks attached to that commit with `repositories.checkRuns({ id: "acme/site", ref: headCommit })` and a repository
 `read` grant. Checks attached to a host-generated merge commit belong to that commit.
 
@@ -169,7 +184,11 @@ const head = yield* repository.defaultBranchHead(Option.none());
 | `get()` | `found` with the bound repository, its `immutableId` and `ownerImmutableId` included, or `missing` |
 | `defaultBranchHead(maybePin)` | `found` with `branch` and `headCommit`, or `missing` |
 | `archiveLink(ref, maybePin)` | `issued` with the tarball's `url` and `maybeExpiresAt`, none for an address with no end, or `missing` |
+| `checkRuns(ref, maybePin)` | `found` with every check run for `ref`, or `missing` |
 | `commitSource({ pin, branch, expectedHead, title, files, deletions })` | `committed` with the new `commit`, `conflict`, or `missing` |
+
+`gitHostPullRequestClient(resources, name)` wraps a bound `pullRequest` resource with `get()`, `files()`, `comment(body)`,
+and `merge({ expectedHeadCommit, maybeMethod, maybeCommitTitle, maybeCommitMessage })`.
 
 Each can also answer `refused` with a reason. An answer outside the contract fails with `InvalidGitHostAnswer`.
 

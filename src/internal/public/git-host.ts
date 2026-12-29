@@ -34,6 +34,16 @@ const pullRequestId = segmentedId({
 });
 
 const visibility = v.union(v.literal("public"), v.literal("private"));
+const mergeMethod = v.union(v.literal("merge"), v.literal("squash"), v.literal("rebase"));
+const pullRequestFileStatus = v.union(
+  v.literal("added"),
+  v.literal("removed"),
+  v.literal("modified"),
+  v.literal("renamed"),
+  v.literal("copied"),
+  v.literal("changed"),
+  v.literal("unchanged"),
+);
 
 /** The host's own lasting ids of a repository and its owner, which a read under a grant pinned to that repository names. */
 const repositoryPin = v.object({ repositoryImmutableId: v.string(), ownerImmutableId: v.string() });
@@ -254,6 +264,10 @@ export const gitHost = defineResourceProvider({
         /** The head branch's commit the host last saw: the ref `repositories.checkRuns` reads its checks at. */
         headCommit: v.string(),
         base: v.string(),
+        /** The host login of the account that opened the pull request, or null when the host has none. */
+        author: v.union(v.string(), v.null()),
+        /** Label names attached to the pull request. */
+        labels: v.array(v.string()),
         url: v.string(),
       }),
       changes: v.object({ title: v.optional(v.string()), body: v.optional(v.string()), state: v.optional(v.union(v.literal("open"), v.literal("closed"))) }),
@@ -272,11 +286,70 @@ export const gitHost = defineResourceProvider({
         write: (parent, { parts }) => ({ ...parent, organization: parts.organization, repository: parts.name }),
       },
       idAfterChanges: () => "unchanged",
-      permissions: ["read", "write-source"],
+      permissions: ["read", "write-source", "comment", "merge"],
       // Opening, editing and closing a pull request proposes changes to the repository's source and merges nothing, so
-      // they need `write-source`, as committing does. A host never deletes a pull request: `remove` refuses.
+      // they need `write-source`, as committing does. Commenting (`comment`) and merging (`merge`) are separate so
+      // holders that propose, edit or comment on pull requests cannot merge unless explicitly granted `merge`. A host
+      // never deletes a pull request: `remove` refuses.
       requires: { create: "write-source", get: "read", list: "read", update: "write-source", remove: "write-source" },
-      operations: {},
+      operations: {
+        /**
+         * Every file changed by the pull request and the head commit it was read at, never a partial list. A pull
+         * request whose files changed while they were read, or that exceeds the host's listing cap, is refused.
+         */
+        files: {
+          ...OPERATION_DEFAULTS,
+          args: {},
+          returns: v.union(
+            v.object({
+              status: v.literal("found"),
+              headCommit: v.string(),
+              files: v.array(
+                v.object({
+                  path: v.string(),
+                  status: pullRequestFileStatus,
+                  additions: v.number(),
+                  deletions: v.number(),
+                  changes: v.number(),
+                  /** Unified diff patch for the file, or null when the host omits it (binary, empty, or too large). */
+                  patch: v.union(v.string(), v.null()),
+                  /** Previous path when the file was renamed or copied; null otherwise. */
+                  previousPath: v.union(v.string(), v.null()),
+                }),
+              ),
+            }),
+            v.object({ status: v.literal("missing") }),
+          ),
+          requires: "read",
+        },
+        /** Posts a conversation comment on the pull request (never on a plain issue). */
+        comment: {
+          ...OPERATION_DEFAULTS,
+          args: { body: v.string() },
+          returns: v.union(v.object({ status: v.literal("commented"), commentId: v.string(), url: v.string() }), v.object({ status: v.literal("missing") })),
+          requires: "comment",
+        },
+        /**
+         * Merges the pull request under repository policy only while its head is still `expectedHeadCommit` (40 lowercase
+         * hex digits). Never bypasses branch protection or required checks.
+         */
+        merge: {
+          ...OPERATION_DEFAULTS,
+          args: {
+            expectedHeadCommit: v.string(),
+            method: v.optional(mergeMethod),
+            commitTitle: v.optional(v.string()),
+            commitMessage: v.optional(v.string()),
+          },
+          returns: v.union(
+            v.object({ status: v.literal("merged"), commit: v.string() }),
+            v.object({ status: v.literal("conflict"), reason: v.string() }),
+            v.object({ status: v.literal("notMergeable"), reason: v.string() }),
+            v.object({ status: v.literal("missing") }),
+          ),
+          requires: "merge",
+        },
+      },
     }),
   },
 });
