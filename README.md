@@ -30,6 +30,11 @@ ready. `update` can rename a repository or make it public, so it needs `administ
 A repository also reports `immutableId` and `ownerImmutableId`, the host's lasting IDs for the repository and its
 current owner. Deploy authorization can bind both IDs to the selected repository so a transfer invalidates the binding.
 
+A repository's `write-source` grants are pinned to its `immutableId` (`pinnedPermissions: ["write-source"]`, 0.5.0). When an
+organization binds a workflow's repository, its deploy reads that id from the connector, and the workflow platform pins the
+`write-source` grant to it: a commit then reaches only that repository, never another later given its name. The `read`
+grant stays on the name, so a read that passes no `pin` keeps working.
+
 A connector that supports pipeline deployment declares `GitHostPipelineIdentity`. This describes its trusted OIDC
 issuer, public signing-key URL and signed claim names. The consumer selects the descriptor from the installed
 connector before verifying a token.

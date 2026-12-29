@@ -229,6 +229,15 @@ describe("what a grant on a git host is checked against", () => {
     expect(pullRequest.requires).toEqual({ create: "write-source", get: "read", list: "read", update: "write-source", remove: "write-source" });
   });
 
+  test("only a repository's source writes are pinned to its immutable id, and its reads stay on its name", () => {
+    expect(repository.pinnedPermissions).toEqual(["write-source"]);
+    expect(Object.keys(repository.resource.fields)).toContain("immutableId");
+    expect(organization.pinnedPermissions).toEqual([]);
+    // A pull request has no immutable id, so its comment and merge grants stay on its name too.
+    expect(pullRequest.pinnedPermissions).toEqual([]);
+    expect(Object.keys(pullRequest.resource.fields)).not.toContain("immutableId");
+  });
+
   test("each operation needs its permission on the resource its id names, and takes no other id", () => {
     const repositoryDefinitions: Readonly<Record<string, OperationDefinition>> = repository.operations;
     expect(

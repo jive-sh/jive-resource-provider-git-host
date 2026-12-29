@@ -133,6 +133,8 @@ export const gitHost = defineResourceProvider({
           onSome: (name) => repositoryId.fromParts({ organization: parts.organization, name }),
         }),
       permissions: ["read", "provision", "administer", "write-source"],
+      // A source write names the repository's immutable ids, and reads name them only where asked, so only it is pinned.
+      pinnedPermissions: ["write-source"],
       // `update` can rename a repository or make it public, so it is its own permission, never a deploy job's.
       requires: { create: "provision", get: "read", list: "read", update: "administer", remove: "administer" },
       operations: {
