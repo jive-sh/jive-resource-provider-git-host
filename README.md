@@ -39,6 +39,15 @@ A connector that supports pipeline deployment declares `GitHostPipelineIdentity`
 issuer, public signing-key URL and signed claim names. The consumer selects the descriptor from the installed
 connector before verifying a token.
 
+### Repository events
+
+The `repository` resource type declares two typed events (`pullRequestEventPayload` / `PullRequestEventPayload`):
+
+- `pull_request.opened`: A pull request was opened against a repository.
+- `pull_request.synchronize`: A pull request branch was updated with new commits.
+
+Both carry `{ repository, prNumber, title, author, baseBranch, headBranch, headSha, url, labels, draft }`.
+
 ### Pull requests
 
 A pull request's id is `<organization>/<repository>/<number>`, such as `acme/site/12`. An id can't hold `#`, so the

@@ -6,10 +6,12 @@ import {
   isSafeId,
   ResourceProviderManifestSchema,
   validateResourceProvider,
+  type EventNamesOf,
+  type EventPayloadOf,
   type OperationDefinition,
 } from "jive-abstract-resource-provider";
 import * as providerModule from "./index";
-import { gitHost, type GitHostComponentApi, type GitHostPipelineIdentity } from "./index";
+import { gitHost, pullRequestEventPayload, type GitHostComponentApi, type GitHostPipelineIdentity, type PullRequestEventPayload } from "./index";
 
 /** What a listing under a parent is decided on. */
 const placeListed = <Place extends object>(listed: Place | "everything"): Place =>
@@ -51,11 +53,111 @@ describe("jive-abstract-resource-provider contract validation", () => {
 
     const published = Schema.encodeSync(ResourceProviderManifestSchema)(manifest);
     expect(Schema.decodeUnknownSync(ResourceProviderManifestSchema, { onExcessProperty: "error" })(published)).toEqual(manifest);
+
+    const expectedEventPayload = {
+      type: "object" as const,
+      value: {
+        repository: { fieldType: { type: "string" as const }, optional: false },
+        prNumber: { fieldType: { type: "number" as const }, optional: false },
+        title: { fieldType: { type: "string" as const }, optional: false },
+        author: { fieldType: { type: "string" as const }, optional: false },
+        baseBranch: { fieldType: { type: "string" as const }, optional: false },
+        headBranch: { fieldType: { type: "string" as const }, optional: false },
+        headSha: { fieldType: { type: "string" as const }, optional: false },
+        url: { fieldType: { type: "string" as const }, optional: false },
+        labels: { fieldType: { type: "array" as const, value: { type: "string" as const } }, optional: false },
+        draft: { fieldType: { type: "boolean" as const }, optional: false },
+      },
+    };
+    expect(published.resourceTypes.map((resourceType) => ({ name: resourceType.name, events: Option.fromUndefinedOr(resourceType.events) }))).toEqual([
+      { name: "organization", events: Option.none() },
+      {
+        name: "repository",
+        events: Option.some([
+          {
+            name: "pull_request.opened",
+            description: "A pull request was opened against a repository.",
+            payload: expectedEventPayload,
+          },
+          {
+            name: "pull_request.synchronize",
+            description: "A pull request branch was updated with new commits.",
+            payload: expectedEventPayload,
+          },
+        ]),
+      },
+      { name: "pullRequest", events: Option.none() },
+    ]);
   });
 
   test("validateResourceProvider succeeds directly on gitHost", () => {
     const validated = validateResourceProvider({ ...source, provider: gitHost, exportName: "gitHost" });
     expect(Result.isSuccess(validated)).toBe(true);
+  });
+});
+
+describe("repository pull request events", () => {
+  test("repository declares pull_request.opened and pull_request.synchronize with the expected Convex payload fields", () => {
+    const { organization, repository, pullRequest } = gitHost.resourceTypes;
+
+    expect(Object.keys(repository.events)).toEqual(["pull_request.opened", "pull_request.synchronize"]);
+    expect(repository.events["pull_request.opened"]).toEqual({
+      description: "A pull request was opened against a repository.",
+      payload: pullRequestEventPayload,
+    });
+    expect(repository.events["pull_request.synchronize"]).toEqual({
+      description: "A pull request branch was updated with new commits.",
+      payload: pullRequestEventPayload,
+    });
+    expect(Object.keys(pullRequestEventPayload.fields)).toEqual([
+      "repository",
+      "prNumber",
+      "title",
+      "author",
+      "baseBranch",
+      "headBranch",
+      "headSha",
+      "url",
+      "labels",
+      "draft",
+    ]);
+    expect(pullRequestEventPayload.fields.repository.kind).toBe("string");
+    expect(pullRequestEventPayload.fields.prNumber.kind).toBe("float64");
+    expect(pullRequestEventPayload.fields.title.kind).toBe("string");
+    expect(pullRequestEventPayload.fields.author.kind).toBe("string");
+    expect(pullRequestEventPayload.fields.baseBranch.kind).toBe("string");
+    expect(pullRequestEventPayload.fields.headBranch.kind).toBe("string");
+    expect(pullRequestEventPayload.fields.headSha.kind).toBe("string");
+    expect(pullRequestEventPayload.fields.url.kind).toBe("string");
+    expect(pullRequestEventPayload.fields.labels.kind).toBe("array");
+    expect(pullRequestEventPayload.fields.labels.element.kind).toBe("string");
+    expect(pullRequestEventPayload.fields.draft.kind).toBe("boolean");
+
+    expect(organization.events).toEqual({});
+    expect(pullRequest.events).toEqual({});
+  });
+
+  test("EventNamesOf and EventPayloadOf infer exact repository event names and payload types", () => {
+    type RepositoryType = typeof gitHost.resourceTypes.repository;
+    type ExpectedPayload = {
+      repository: string;
+      prNumber: number;
+      title: string;
+      author: string;
+      baseBranch: string;
+      headBranch: string;
+      headSha: string;
+      url: string;
+      labels: Array<string>;
+      draft: boolean;
+    };
+
+    expectTypeOf<EventNamesOf<RepositoryType>>().toEqualTypeOf<"pull_request.opened" | "pull_request.synchronize">();
+    expectTypeOf<EventPayloadOf<RepositoryType, "pull_request.opened">>().toEqualTypeOf<PullRequestEventPayload>();
+    expectTypeOf<EventPayloadOf<RepositoryType, "pull_request.synchronize">>().toEqualTypeOf<PullRequestEventPayload>();
+    expectTypeOf<PullRequestEventPayload>().toEqualTypeOf<ExpectedPayload>();
+    expectTypeOf<EventNamesOf<typeof gitHost.resourceTypes.organization>>().toEqualTypeOf<never>();
+    expectTypeOf<EventNamesOf<typeof gitHost.resourceTypes.pullRequest>>().toEqualTypeOf<never>();
   });
 });
 

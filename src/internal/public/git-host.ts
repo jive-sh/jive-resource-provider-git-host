@@ -1,4 +1,4 @@
-import { v } from "convex/values";
+import { v, type Infer } from "convex/values";
 import { Option } from "effect";
 import {
   defineResourceProvider,
@@ -47,6 +47,23 @@ const pullRequestFileStatus = v.union(
 
 /** The host's own lasting ids of a repository and its owner, which a read under a grant pinned to that repository names. */
 const repositoryPin = v.object({ repositoryImmutableId: v.string(), ownerImmutableId: v.string() });
+
+/** Payload emitted for pull request lifecycle events on a repository. */
+export const pullRequestEventPayload = v.object({
+  repository: v.string(),
+  prNumber: v.number(),
+  title: v.string(),
+  author: v.string(),
+  baseBranch: v.string(),
+  headBranch: v.string(),
+  headSha: v.string(),
+  url: v.string(),
+  labels: v.array(v.string()),
+  draft: v.boolean(),
+});
+
+/** The inferred value type of {@link pullRequestEventPayload}. */
+export type PullRequestEventPayload = Infer<typeof pullRequestEventPayload>;
 
 /** Trusted pipeline issuer metadata supplied by the installed connector. Claim names describe the signed token. */
 export interface GitHostPipelineIdentity {
@@ -234,6 +251,16 @@ export const gitHost = defineResourceProvider({
             v.object({ status: v.literal("missing") }),
           ),
           requires: "write-source",
+        },
+      },
+      events: {
+        "pull_request.opened": {
+          description: "A pull request was opened against a repository.",
+          payload: pullRequestEventPayload,
+        },
+        "pull_request.synchronize": {
+          description: "A pull request branch was updated with new commits.",
+          payload: pullRequestEventPayload,
         },
       },
     }),
