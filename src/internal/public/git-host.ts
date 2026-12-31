@@ -126,6 +126,10 @@ export const gitHost = defineResourceProvider({
       listedIn: "everything",
       idAfterChanges: () => "unchanged",
       permissions: ["read", "administer"],
+      permissionCapabilities: {
+        read: ["Read organization details", "List organizations"],
+        administer: ["Create organizations", "Update organizations", "Delete organizations"],
+      },
       requires: { create: "administer", get: "read", list: "read", update: "administer", remove: "administer" },
       operations: {},
     }),
@@ -181,6 +185,17 @@ export const gitHost = defineResourceProvider({
           onSome: (name) => repositoryId.fromParts({ organization: parts.organization, name }),
         }),
       permissions: ["read", "provision", "administer", "write-source"],
+      permissionCapabilities: {
+        read: [
+          "Read repository details and list repositories",
+          "Read the default branch head commit and download source archives",
+          "Read check runs for branches, tags, and commits",
+          "Check whether the connected account has write access to repository source",
+        ],
+        provision: ["Create repositories with a protected default branch"],
+        administer: ["Rename repositories and change their visibility", "Enable default branch protection and signed commits", "Delete repositories"],
+        "write-source": ["Commit file additions, updates, and deletions to a branch", "Dispatch lock-preparation workflow runs"],
+      },
       // A source write names the repository's immutable ids, and reads name them only where asked, so only it is pinned.
       pinnedPermissions: ["write-source"],
       // `update` can rename a repository or make it public, so it is its own permission, never a deploy job's.
@@ -351,6 +366,12 @@ export const gitHost = defineResourceProvider({
       },
       idAfterChanges: () => "unchanged",
       permissions: ["read", "write-source", "comment", "merge"],
+      permissionCapabilities: {
+        read: ["Read pull request details and list open pull requests", "Read changed files and diffs for a pull request"],
+        "write-source": ["Open new pull requests", "Edit pull request titles and descriptions", "Close and reopen pull requests without merging"],
+        comment: ["Post conversation comments on pull requests"],
+        merge: ["Merge pull requests under repository branch protection and check policies"],
+      },
       // Opening, editing and closing a pull request proposes changes to the repository's source and merges nothing, so
       // they need `write-source`, as committing does. Commenting (`comment`) and merging (`merge`) are separate so
       // holders that propose, edit or comment on pull requests cannot merge unless explicitly granted `merge`. A host

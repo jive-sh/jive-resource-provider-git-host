@@ -112,6 +112,17 @@ describe("jive-abstract-resource-provider contract validation", () => {
       },
       { name: "pullRequest", events: Option.none() },
     ]);
+
+    expect(manifest.resourceTypes.map(({ name, permissionCapabilities }) => ({ name, permissionCapabilities }))).toEqual([
+      { name: "organization", permissionCapabilities: Option.some(gitHost.resourceTypes.organization.permissionCapabilities) },
+      { name: "repository", permissionCapabilities: Option.some(gitHost.resourceTypes.repository.permissionCapabilities) },
+      { name: "pullRequest", permissionCapabilities: Option.some(gitHost.resourceTypes.pullRequest.permissionCapabilities) },
+    ]);
+    expect(published.resourceTypes.map(({ name, permissionCapabilities }) => ({ name, permissionCapabilities }))).toEqual([
+      { name: "organization", permissionCapabilities: gitHost.resourceTypes.organization.permissionCapabilities },
+      { name: "repository", permissionCapabilities: gitHost.resourceTypes.repository.permissionCapabilities },
+      { name: "pullRequest", permissionCapabilities: gitHost.resourceTypes.pullRequest.permissionCapabilities },
+    ]);
   });
 
   test("validateResourceProvider succeeds directly on gitHost", () => {
@@ -383,6 +394,40 @@ describe("what a grant on a git host is checked against", () => {
     expect(repository.requires).toEqual({ create: "provision", get: "read", list: "read", update: "administer", remove: "administer" });
     expect(pullRequest.permissions).toEqual(["read", "write-source", "comment", "merge"]);
     expect(pullRequest.requires).toEqual({ create: "write-source", get: "read", list: "read", update: "write-source", remove: "write-source" });
+  });
+
+  test("every resource type declares non-empty permissionCapabilities covering all of its permissions", () => {
+    for (const resourceType of Object.values(gitHost.resourceTypes)) {
+      const capabilities: Readonly<Record<string, ReadonlyArray<string>>> = resourceType.permissionCapabilities;
+      const entries = Object.entries(capabilities);
+      expect(entries.map(([permission]) => permission)).toEqual([...resourceType.permissions]);
+      for (const [, bullets] of entries) {
+        expect(bullets.length).toBeGreaterThan(0);
+        for (const bullet of bullets) expect(bullet.trim().length).toBeGreaterThan(0);
+      }
+    }
+
+    expect(organization.permissionCapabilities).toEqual({
+      read: ["Read organization details", "List organizations"],
+      administer: ["Create organizations", "Update organizations", "Delete organizations"],
+    });
+    expect(repository.permissionCapabilities).toEqual({
+      read: [
+        "Read repository details and list repositories",
+        "Read the default branch head commit and download source archives",
+        "Read check runs for branches, tags, and commits",
+        "Check whether the connected account has write access to repository source",
+      ],
+      provision: ["Create repositories with a protected default branch"],
+      administer: ["Rename repositories and change their visibility", "Enable default branch protection and signed commits", "Delete repositories"],
+      "write-source": ["Commit file additions, updates, and deletions to a branch", "Dispatch lock-preparation workflow runs"],
+    });
+    expect(pullRequest.permissionCapabilities).toEqual({
+      read: ["Read pull request details and list open pull requests", "Read changed files and diffs for a pull request"],
+      "write-source": ["Open new pull requests", "Edit pull request titles and descriptions", "Close and reopen pull requests without merging"],
+      comment: ["Post conversation comments on pull requests"],
+      merge: ["Merge pull requests under repository branch protection and check policies"],
+    });
   });
 
   test("only a repository's source writes are pinned to its immutable id, and its reads stay on its name", () => {

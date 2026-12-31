@@ -35,6 +35,9 @@ organization binds a workflow's repository, its deploy reads that id from the co
 `write-source` grant to it: a commit then reaches only that repository, never another later given its name. The `read`
 grant stays on the name, so a read that passes no `pin` keeps working.
 
+Every resource type also declares `permissionCapabilities` (0.9.0): concise, plain-English bullet points for each
+permission describing the actions it grants, published in the provider manifest for grant review and inspection.
+
 A connector that supports pipeline deployment declares `GitHostPipelineIdentity`. This describes its trusted OIDC
 issuer, public signing-key URL and signed claim names. The consumer selects the descriptor from the installed
 connector before verifying a token.
