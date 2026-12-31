@@ -65,6 +65,24 @@ export const pullRequestEventPayload = v.object({
 /** The inferred value type of {@link pullRequestEventPayload}. */
 export type PullRequestEventPayload = Infer<typeof pullRequestEventPayload>;
 
+/**
+ * Payload emitted when a branch of a repository moved: commits were pushed to it, it was forced to another commit, or it
+ * was made or deleted. `before` and `after` are full commit ids; a branch that was made has an all-zero `before`, and a
+ * deleted one an all-zero `after`. A push of tags is no branch's and emits nothing.
+ */
+export const pushEventPayload = v.object({
+  repository: v.string(),
+  branch: v.string(),
+  defaultBranch: v.string(),
+  before: v.string(),
+  after: v.string(),
+  forced: v.boolean(),
+  deleted: v.boolean(),
+});
+
+/** The inferred value type of {@link pushEventPayload}. */
+export type PushEventPayload = Infer<typeof pushEventPayload>;
+
 /** Trusted pipeline issuer metadata supplied by the installed connector. Claim names describe the signed token. */
 export interface GitHostPipelineIdentity {
   readonly issuer: string;
@@ -261,6 +279,10 @@ export const gitHost = defineResourceProvider({
         "pull_request.synchronize": {
           description: "A pull request branch was updated with new commits.",
           payload: pullRequestEventPayload,
+        },
+        push: {
+          description: "A branch of a repository moved: commits were pushed to it, or it was forced, made or deleted.",
+          payload: pushEventPayload,
         },
       },
     }),

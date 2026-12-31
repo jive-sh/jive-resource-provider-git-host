@@ -2,9 +2,11 @@
 export {
   gitHost,
   pullRequestEventPayload,
+  pushEventPayload,
   type GitHostComponentApi,
   type GitHostPipelineIdentity,
   type PullRequestEventPayload,
+  type PushEventPayload,
 } from "./internal/public/git-host";
 export {
   commitSourceArguments,

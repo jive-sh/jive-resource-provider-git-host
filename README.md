@@ -41,12 +41,18 @@ connector before verifying a token.
 
 ### Repository events
 
-The `repository` resource type declares two typed events (`pullRequestEventPayload` / `PullRequestEventPayload`):
+The `repository` resource type declares three typed events:
 
 - `pull_request.opened`: A pull request was opened against a repository.
 - `pull_request.synchronize`: A pull request branch was updated with new commits.
+- `push` (0.7.0): A branch of a repository moved: commits were pushed to it, or it was forced, made or deleted.
 
-Both carry `{ repository, prNumber, title, author, baseBranch, headBranch, headSha, url, labels, draft }`.
+Both pull request events carry `{ repository, prNumber, title, author, baseBranch, headBranch, headSha, url, labels, draft }`
+(`pullRequestEventPayload` / `PullRequestEventPayload`). `push` carries
+`{ repository, branch, defaultBranch, before, after, forced, deleted }` (`pushEventPayload` / `PushEventPayload`): `before`
+and `after` are full commit ids, all zeros before a branch was made and after it was deleted, and `defaultBranch` lets a
+workflow follow only the repository's default branch. A push of tags moves no branch, so a connector emits no `push` for
+it.
 
 ### Pull requests
 

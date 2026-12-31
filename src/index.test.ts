@@ -11,7 +11,15 @@ import {
   type OperationDefinition,
 } from "jive-abstract-resource-provider";
 import * as providerModule from "./index";
-import { gitHost, pullRequestEventPayload, type GitHostComponentApi, type GitHostPipelineIdentity, type PullRequestEventPayload } from "./index";
+import {
+  gitHost,
+  pullRequestEventPayload,
+  pushEventPayload,
+  type GitHostComponentApi,
+  type GitHostPipelineIdentity,
+  type PullRequestEventPayload,
+  type PushEventPayload,
+} from "./index";
 
 /** What a listing under a parent is decided on. */
 const placeListed = <Place extends object>(listed: Place | "everything"): Place =>
@@ -84,6 +92,22 @@ describe("jive-abstract-resource-provider contract validation", () => {
             description: "A pull request branch was updated with new commits.",
             payload: expectedEventPayload,
           },
+          {
+            name: "push",
+            description: "A branch of a repository moved: commits were pushed to it, or it was forced, made or deleted.",
+            payload: {
+              type: "object" as const,
+              value: {
+                repository: { fieldType: { type: "string" as const }, optional: false },
+                branch: { fieldType: { type: "string" as const }, optional: false },
+                defaultBranch: { fieldType: { type: "string" as const }, optional: false },
+                before: { fieldType: { type: "string" as const }, optional: false },
+                after: { fieldType: { type: "string" as const }, optional: false },
+                forced: { fieldType: { type: "boolean" as const }, optional: false },
+                deleted: { fieldType: { type: "boolean" as const }, optional: false },
+              },
+            },
+          },
         ]),
       },
       { name: "pullRequest", events: Option.none() },
@@ -100,7 +124,14 @@ describe("repository pull request events", () => {
   test("repository declares pull_request.opened and pull_request.synchronize with the expected Convex payload fields", () => {
     const { organization, repository, pullRequest } = gitHost.resourceTypes;
 
-    expect(Object.keys(repository.events)).toEqual(["pull_request.opened", "pull_request.synchronize"]);
+    expect(Object.keys(repository.events)).toEqual(["pull_request.opened", "pull_request.synchronize", "push"]);
+    expect(repository.events.push).toEqual({
+      description: "A branch of a repository moved: commits were pushed to it, or it was forced, made or deleted.",
+      payload: pushEventPayload,
+    });
+    expect(Object.keys(pushEventPayload.fields)).toEqual(["repository", "branch", "defaultBranch", "before", "after", "forced", "deleted"]);
+    for (const name of ["repository", "branch", "defaultBranch", "before", "after"] as const) expect(pushEventPayload.fields[name].kind).toBe("string");
+    for (const name of ["forced", "deleted"] as const) expect(pushEventPayload.fields[name].kind).toBe("boolean");
     expect(repository.events["pull_request.opened"]).toEqual({
       description: "A pull request was opened against a repository.",
       payload: pullRequestEventPayload,
@@ -152,7 +183,17 @@ describe("repository pull request events", () => {
       draft: boolean;
     };
 
-    expectTypeOf<EventNamesOf<RepositoryType>>().toEqualTypeOf<"pull_request.opened" | "pull_request.synchronize">();
+    expectTypeOf<EventNamesOf<RepositoryType>>().toEqualTypeOf<"pull_request.opened" | "pull_request.synchronize" | "push">();
+    expectTypeOf<EventPayloadOf<RepositoryType, "push">>().toEqualTypeOf<PushEventPayload>();
+    expectTypeOf<PushEventPayload>().toEqualTypeOf<{
+      repository: string;
+      branch: string;
+      defaultBranch: string;
+      before: string;
+      after: string;
+      forced: boolean;
+      deleted: boolean;
+    }>();
     expectTypeOf<EventPayloadOf<RepositoryType, "pull_request.opened">>().toEqualTypeOf<PullRequestEventPayload>();
     expectTypeOf<EventPayloadOf<RepositoryType, "pull_request.synchronize">>().toEqualTypeOf<PullRequestEventPayload>();
     expectTypeOf<PullRequestEventPayload>().toEqualTypeOf<ExpectedPayload>();
