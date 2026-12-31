@@ -20,20 +20,25 @@ const answering = (maybeExpected: Option.Option<unknown>, answer: unknown) =>
   );
 const run = <A, E>(body: () => Effect.fn.Return<A, E>) => Effect.runPromise(Effect.result(Effect.gen(body)));
 
-test("reads the bound repository without naming it, and answers its immutable ids", async () => {
-  const resource = {
-    id: "acme/skills",
-    immutableId: "1296269",
-    ownerImmutableId: "1",
-    organization: "acme",
-    name: "skills",
-    visibility: "private" as const,
-    defaultBranch: "main",
-    protected: true,
-    url: "https://github.com/acme/skills",
-  };
+const repository = {
+  id: "acme/skills",
+  immutableId: "1296269",
+  ownerImmutableId: "1",
+  organization: "acme",
+  name: "skills",
+  visibility: "private" as const,
+  defaultBranch: "main",
+  protected: true,
+  url: "https://github.com/acme/skills",
+};
+
+test.each([
+  { name: "requires signed commits", resource: { ...repository, requireSignedCommits: true } },
+  { name: "allows unsigned commits", resource: { ...repository, requireSignedCommits: false } },
+  { name: "omits the signature policy", resource: repository },
+])("reads the bound repository and its immutable ids when the connector $name", async ({ resource }) => {
   const client = answering(Option.some({ resource: "skills", module: "repositories", function: "get", args: {} }), { status: "found", resource });
-  expect(await run(() => client.get())).toEqual(Result.succeed({ status: "found", resource }));
+  expect(await run(() => client.get())).toStrictEqual(Result.succeed({ status: "found", resource }));
 });
 
 test("reads the default branch's head with a pin only when one is given", async () => {
@@ -103,6 +108,7 @@ test.each([
   { name: "a commit answer without its commit", operation: "commitSource", answer: { status: "committed" } },
   { name: "a head answer without its commit", operation: "defaultBranchHead", answer: { status: "found", branch: "main" } },
   { name: "a repository answer without its immutable id", operation: "get", answer: { status: "found", resource: { id: "acme/skills" } } },
+  { name: "a non-boolean signature policy", operation: "get", answer: { status: "found", resource: { ...repository, requireSignedCommits: "true" } } },
 ])("rejects $name", async ({ operation, answer }) => {
   const client = answering(Option.none(), answer);
   const calls: Readonly<Record<string, () => Effect.Effect<Result.Result<unknown, unknown>>>> = {

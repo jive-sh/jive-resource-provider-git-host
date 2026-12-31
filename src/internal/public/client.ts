@@ -38,6 +38,7 @@ const getAnswer = Schema.Union([
       visibility: Schema.Literals(["public", "private"]),
       defaultBranch: Schema.String,
       protected: Schema.Boolean,
+      requireSignedCommits: Schema.optionalKey(Schema.Boolean),
       url: Schema.String,
     }),
   }),

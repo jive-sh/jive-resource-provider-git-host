@@ -326,6 +326,19 @@ describe("what a grant on a git host is checked against", () => {
     for (const name of badOrganizations) expect(listedIn.readId({ organization: name })).toEqual(Option.none());
   });
 
+  test("signed commits are optional on create and read, and updates can only require them", () => {
+    const optionalBoolean = { kind: "boolean", isOptional: "optional" };
+    expect(repository.spec.fields.requireSignedCommits).toMatchObject(optionalBoolean);
+    expect(repository.resource.fields.requireSignedCommits).toMatchObject(optionalBoolean);
+    expect(repository.changes.fields.requireSignedCommits).toMatchObject({ kind: "literal", value: true, isOptional: "optional" });
+    expect(repository.idAfterChanges(site, { requireSignedCommits: true })).toBe("unchanged");
+  });
+
+  test.each([{ requireSignedCommits: true }, { requireSignedCommits: false }])("keeps requireSignedCommits=$requireSignedCommits on create", (policy) => {
+    const spec = { organization: "other", name: "other", ...newRepository, ...policy };
+    expect(repository.createdIn.write(spec, site)).toEqual({ ...spec, ...site.parts });
+  });
+
   test("a rename is decided on the repository's new id too", () => {
     const docs = { id: "acme/docs", reach: "acme", parts: { organization: "Acme", name: "Docs" } };
     expect(repository.idAfterChanges(site, { name: "Docs" })).toEqual(Option.some(docs));

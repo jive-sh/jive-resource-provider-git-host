@@ -39,6 +39,18 @@ A connector that supports pipeline deployment declares `GitHostPipelineIdentity`
 issuer, public signing-key URL and signed claim names. The consumer selects the descriptor from the installed
 connector before verifying a token.
 
+### Signed commits
+
+To require verified commit signatures on pushes, set `requireSignedCommits: true` in the repository's `spec` when
+you create it. The field accepts a boolean. Omit it to use the connector's default.
+
+For an existing repository, call `repositories.update({ id, changes: { requireSignedCommits: true } })` with
+`administer` permission. As with `protected`, you can enable the requirement or leave it unchanged. You cannot
+disable it through `update`.
+
+On read, `resource.requireSignedCommits` reports whether the host requires verified signatures. Older connectors
+may omit the field. In that case the policy is unknown, and `gitHostClient(resources, name).get()` also omits it.
+
 ### Repository events
 
 The `repository` resource type declares three typed events:

@@ -132,8 +132,14 @@ export const gitHost = defineResourceProvider({
     repository: defineResourceType({
       module: "repositories",
       label: "Repositories",
-      description: "Git repositories in the organizations, created with a protected default branch",
-      spec: v.object({ organization: v.string(), name: v.string(), visibility, defaultBranch: v.string() }),
+      description: "Git repositories with a protected default branch and an optional requirement for signed commits on push",
+      spec: v.object({
+        organization: v.string(),
+        name: v.string(),
+        visibility,
+        defaultBranch: v.string(),
+        requireSignedCommits: v.optional(v.boolean()),
+      }),
       resource: v.object({
         id: v.string(),
         /** The host's own lasting id, which a grant may pin: a name can be given to another repository later. */
@@ -146,9 +152,16 @@ export const gitHost = defineResourceProvider({
         defaultBranch: v.string(),
         /** Whether force pushes to and deletion of the default branch are refused, for administrators too. */
         protected: v.boolean(),
+        /** Whether pushes require verified commit signatures. Older connectors may omit this field. */
+        requireSignedCommits: v.optional(v.boolean()),
         url: v.string(),
       }),
-      changes: v.object({ name: v.optional(v.string()), visibility: v.optional(visibility), protected: v.optional(v.literal(true)) }),
+      changes: v.object({
+        name: v.optional(v.string()),
+        visibility: v.optional(visibility),
+        protected: v.optional(v.literal(true)),
+        requireSignedCommits: v.optional(v.literal(true)),
+      }),
       parent: v.object({ organization: v.string() }),
       id: repositoryId,
       createdIn: {
