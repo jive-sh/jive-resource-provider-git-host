@@ -118,10 +118,10 @@ describe("jive-abstract-resource-provider contract validation", () => {
       { name: "repository", permissionCapabilities: Option.some(gitHost.resourceTypes.repository.permissionCapabilities) },
       { name: "pullRequest", permissionCapabilities: Option.some(gitHost.resourceTypes.pullRequest.permissionCapabilities) },
     ]);
-    expect(published.resourceTypes.map(({ name, permissionCapabilities }) => ({ name, permissionCapabilities }))).toEqual([
-      { name: "organization", permissionCapabilities: gitHost.resourceTypes.organization.permissionCapabilities },
-      { name: "repository", permissionCapabilities: gitHost.resourceTypes.repository.permissionCapabilities },
-      { name: "pullRequest", permissionCapabilities: gitHost.resourceTypes.pullRequest.permissionCapabilities },
+    expect(published.resourceTypes.map((type) => ({ name: type.name, permissionCapabilities: Option.fromUndefinedOr(type.permissionCapabilities) }))).toEqual([
+      { name: "organization", permissionCapabilities: Option.some(gitHost.resourceTypes.organization.permissionCapabilities) },
+      { name: "repository", permissionCapabilities: Option.some(gitHost.resourceTypes.repository.permissionCapabilities) },
+      { name: "pullRequest", permissionCapabilities: Option.some(gitHost.resourceTypes.pullRequest.permissionCapabilities) },
     ]);
   });
 
