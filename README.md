@@ -16,7 +16,7 @@ Signing in, the gate that checks every call, and `defineConnector` belong to
 
 | Type | Label | Module | Is | Permissions |
 | --- | --- | --- | --- | --- |
-| `organization` | Organizations | `organizations` | An organization on the host that owns repositories | `read` (get, list), `administer` (create, update, remove), `write-source` (`sourceToken`, `revokeToken`) |
+| `organization` | Organizations | `organizations` | An organization on the host that owns repositories | `read` (get, list, `authorIdentity`), `administer` (create, update, remove), `write-source` (`sourceToken`, `revokeToken`) |
 | `repository` | Repositories | `repositories` | A git repository, created with its default branch protected | `read` (get, list, `archiveLink`, `checkRuns`, `defaultBranchHead`, `sourceWriteAccess`, `pullRequestConversation`, `accountPermission`), `provision` (create), `administer` (update, remove), `write-source` (`dispatchLockPreparation`, `commitSource`), `comment` (`replyToPullRequest`, `editPullRequestComment`, `reactToPullRequestComment`) |
 | `pullRequest` | Pull requests | `pullRequests` | A proposal to merge one branch of a repository into another | `read` (get, list, `files`), `write-source` (create, update, remove), `comment` (`comment`), `merge` (`merge`) |
 
@@ -68,6 +68,26 @@ Both pull request events carry `{ repository, prNumber, title, author, baseBranc
 and `after` are full commit ids, all zeros before a branch was made and after it was deleted, and `defaultBranch` lets a
 workflow follow only the repository's default branch. A push of tags moves no branch, so a connector emits no `push` for
 it.
+
+### Git commit author identity
+
+A workflow step or caller that needs the verified Git commit author (`name` and `email`) for the selected connection
+without requesting source-write credentials calls `organizations.authorIdentity({ id })`. It needs only `read`
+permission on the organization and requires no repository declaration. It never issues tokens or returns secrets.
+
+- `{ status: "found", name, email }`: the verified Git commit author name and email for the selected connection.
+- `{ status: "unavailable", code, missing, reason }`: the host account does not expose a verified or usable commit
+  author identity. Callers branch on the typed `code` (`"missing_name" | "missing_email" | "missing_author" | "unverified_email" | "unsupported_connector" | "provider_unavailable"`)
+  and `missing` (`Array<"name" | "email">`) fields rather than parsing the human-readable `reason`.
+- `{ status: "missing" }`: the organization does not exist.
+- `{ status: "refused", reason }`: the caller lacks `read` permission on the organization.
+
+```ts
+import { gitHostOrganizationClient } from "jive-resource-provider-git-host";
+
+const organization = gitHostOrganizationClient(yield* Resources.Resources, "organization");
+const identity = yield* organization.authorIdentity();
+```
 
 ### A token for the organization's repositories
 
@@ -297,8 +317,9 @@ const head = yield* repository.defaultBranchHead(Option.none());
 | `checkRuns(ref, maybePin)` | `found` with every check run for `ref`, or `missing` |
 | `commitSource({ pin, branch, expectedHead, title, files, deletions })` | `committed` with the new `commit`, `conflict`, or `missing` |
 
-`gitHostOrganizationClient(resources, name)` wraps a bound `organization` resource with `sourceToken()` and
-`revokeToken(token)` ([A token for the organization's repositories](#a-token-for-the-organizations-repositories)).
+`gitHostOrganizationClient(resources, name)` wraps a bound `organization` resource with `authorIdentity()`
+([Git commit author identity](#git-commit-author-identity)), `sourceToken()`, and `revokeToken(token)`
+([A token for the organization's repositories](#a-token-for-the-organizations-repositories)).
 
 `gitHostPullRequestClient(resources, name)` wraps a bound `pullRequest` resource with `get()`, `files()`, `comment(body)`,
 and `merge({ expectedHeadCommit, maybeMethod, maybeCommitTitle, maybeCommitMessage })`.

@@ -341,6 +341,35 @@ export const gitHostClient = <Failure>(calls: ResourceCalls<Failure>, resource: 
   };
 };
 
+const nonBlankString = Schema.String.check(Schema.isPattern(/\S/));
+
+const authorIdentityField = Schema.Literals(["name", "email"]);
+export type AuthorIdentityField = typeof authorIdentityField.Type;
+
+const authorIdentityUnavailableCode = Schema.Literals([
+  "missing_name",
+  "missing_email",
+  "missing_author",
+  "unverified_email",
+  "unsupported_connector",
+  "provider_unavailable",
+]);
+export type AuthorIdentityUnavailableCode = typeof authorIdentityUnavailableCode.Type;
+
+const authorIdentityAnswer = Schema.Union([
+  Schema.Struct({ status: Schema.Literal("found"), name: nonBlankString, email: nonBlankString }),
+  Schema.Struct({
+    status: Schema.Literal("unavailable"),
+    code: authorIdentityUnavailableCode,
+    missing: Schema.Array(authorIdentityField),
+    reason: Schema.String,
+  }),
+  missing,
+  refused,
+]);
+/** What the client's `authorIdentity` answers: the verified commit author for the selected connection, or why not. */
+export type AuthorIdentityAnswer = typeof authorIdentityAnswer.Type;
+
 const sourceTokenAnswer = Schema.Union([
   Schema.Struct({
     status: Schema.Literal("issued"),
@@ -365,23 +394,30 @@ export type RevokeTokenAnswer = typeof revokeTokenAnswer.Type;
  */
 export const gitHostOrganizationClient = <Failure>(calls: ResourceCalls<Failure>, resource: string) => {
   const module = gitHost.resourceTypes.organization.module;
-  const ask = <A, I>(operation: string, args: Readonly<Record<string, unknown>>, answer: Schema.Codec<A, I>) =>
+  const ask = <A, I>(operation: string, args: Readonly<Record<string, unknown>>, answer: Schema.Codec<A, I>, onExcessProperty: "ignore" | "error") =>
     Effect.flatMap(
       Effect.gen(() => calls.call({ resource, module, function: operation, args })),
-      (raw) => Schema.decodeUnknownEffect(answer)(raw).pipe(Effect.mapError(() => new InvalidGitHostAnswer({ operation }))),
+      (raw) => Schema.decodeUnknownEffect(answer, { onExcessProperty })(raw).pipe(Effect.mapError(() => new InvalidGitHostAnswer({ operation }))),
     );
 
   return {
+    /**
+     * Reads the verified Git commit author (`name` and `email`) for the selected connection without issuing
+     * source-write credentials or returning secrets. Requires only `read` permission on the organization.
+     */
+    *authorIdentity(): Effect.fn.Return<AuthorIdentityAnswer, Failure | InvalidGitHostAnswer> {
+      return yield* ask("authorIdentity", {}, authorIdentityAnswer, "error");
+    },
     /**
      * A token that pushes source and opens pull requests and issues in every repository of the bound organization, for at
      * most an hour. Give it back with `revokeToken` as soon as the work is done, however it ended.
      */
     *sourceToken(): Effect.fn.Return<SourceTokenAnswer, Failure | InvalidGitHostAnswer> {
-      return yield* ask("sourceToken", {}, sourceTokenAnswer);
+      return yield* ask("sourceToken", {}, sourceTokenAnswer, "ignore");
     },
     /** Revokes a token `sourceToken` gave; one already expired or revoked answers `revoked` too. */
     *revokeToken(token: Redacted.Redacted<string>): Effect.fn.Return<RevokeTokenAnswer, Failure | InvalidGitHostAnswer> {
-      return yield* ask("revokeToken", { accessToken: Redacted.value(token) }, revokeTokenAnswer);
+      return yield* ask("revokeToken", { accessToken: Redacted.value(token) }, revokeTokenAnswer, "ignore");
     },
   };
 };
