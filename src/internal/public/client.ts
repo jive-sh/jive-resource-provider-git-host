@@ -1,4 +1,4 @@
-import { Data, Effect, Option, pipe, Record, Schema } from "effect";
+import { Data, Effect, Option, pipe, Record, Redacted, Schema } from "effect";
 import { gitHost } from "./git-host";
 
 /** The platform's `Resources` service as a step reaches it: one resource function of the connector a declared resource is bound to. */
@@ -238,6 +238,51 @@ export const gitHostClient = <Failure>(calls: ResourceCalls<Failure>, resource: 
      */
     *commitSource(input: CommitSourceInput): Effect.fn.Return<CommitSourceAnswer, Failure | InvalidGitHostAnswer> {
       return yield* ask("commitSource", commitSourceArguments(input), commitSourceAnswer);
+    },
+  };
+};
+
+const sourceTokenAnswer = Schema.Union([
+  Schema.Struct({
+    status: Schema.Literal("issued"),
+    /** Held as `Redacted`, so a log, a note or an error that prints it prints `<redacted>`. */
+    token: Schema.RedactedFromValue(Schema.String, { label: "source token", disallowEncode: true }),
+    /** When the host stops accepting the token, unix ms. */
+    expiresAt: Schema.Finite,
+    account: Schema.Struct({ login: Schema.String, email: Schema.String }),
+  }),
+  missing,
+  refused,
+]);
+/** What the client's `sourceToken` answers: a token for the bound organization's repositories, or why not. */
+export type SourceTokenAnswer = typeof sourceTokenAnswer.Type;
+
+const revokeTokenAnswer = Schema.Union([Schema.Struct({ status: Schema.Literal("revoked") }), refused]);
+export type RevokeTokenAnswer = typeof revokeTokenAnswer.Type;
+
+/**
+ * An organization's typed client for a workflow step: the organization running the workflow resolves the declared resource
+ * name to the git host organization it bound, so no call names it.
+ */
+export const gitHostOrganizationClient = <Failure>(calls: ResourceCalls<Failure>, resource: string) => {
+  const module = gitHost.resourceTypes.organization.module;
+  const ask = <A, I>(operation: string, args: Readonly<Record<string, unknown>>, answer: Schema.Codec<A, I>) =>
+    Effect.flatMap(
+      Effect.gen(() => calls.call({ resource, module, function: operation, args })),
+      (raw) => Schema.decodeUnknownEffect(answer)(raw).pipe(Effect.mapError(() => new InvalidGitHostAnswer({ operation }))),
+    );
+
+  return {
+    /**
+     * A token that pushes source and opens pull requests and issues in every repository of the bound organization, for at
+     * most an hour. Give it back with `revokeToken` as soon as the work is done, however it ended.
+     */
+    *sourceToken(): Effect.fn.Return<SourceTokenAnswer, Failure | InvalidGitHostAnswer> {
+      return yield* ask("sourceToken", {}, sourceTokenAnswer);
+    },
+    /** Revokes a token `sourceToken` gave; one already expired or revoked answers `revoked` too. */
+    *revokeToken(token: Redacted.Redacted<string>): Effect.fn.Return<RevokeTokenAnswer, Failure | InvalidGitHostAnswer> {
+      return yield* ask("revokeToken", { accessToken: Redacted.value(token) }, revokeTokenAnswer);
     },
   };
 };

@@ -16,7 +16,7 @@ Signing in, the gate that checks every call, and `defineConnector` belong to
 
 | Type | Label | Module | Is | Permissions |
 | --- | --- | --- | --- | --- |
-| `organization` | Organizations | `organizations` | An organization on the host that owns repositories | `read` (get, list), `administer` (create, update, remove) |
+| `organization` | Organizations | `organizations` | An organization on the host that owns repositories | `read` (get, list), `administer` (create, update, remove), `write-source` (`sourceToken`, `revokeToken`) |
 | `repository` | Repositories | `repositories` | A git repository, created with its default branch protected | `read` (get, list, `archiveLink`, `checkRuns`, `defaultBranchHead`, `sourceWriteAccess`), `provision` (create), `administer` (update, remove), `write-source` (`dispatchLockPreparation`, `commitSource`) |
 | `pullRequest` | Pull requests | `pullRequests` | A proposal to merge one branch of a repository into another | `read` (get, list, `files`), `write-source` (create, update, remove), `comment` (`comment`), `merge` (`merge`) |
 
@@ -68,6 +68,37 @@ Both pull request events carry `{ repository, prNumber, title, author, baseBranc
 and `after` are full commit ids, all zeros before a branch was made and after it was deleted, and `defaultBranch` lets a
 workflow follow only the repository's default branch. A push of tags moves no branch, so a connector emits no `push` for
 it.
+
+### A token for the organization's repositories
+
+Some tools speak the host's own API with a token of their own, such as a dependency updater that clones every repository,
+pushes branches and opens pull requests. A workflow step that runs one declares the organization with `write-source`,
+and the organization running the workflow binds it:
+
+- `sourceToken({ id })` answers `{ status: "issued", token, expiresAt, account: { login, email } }`: a token that reads and
+  pushes source, and opens and updates pull requests and issues, in every repository the connection reaches in the
+  organization, and nothing else. It expires at `expiresAt` (unix ms), at most an hour after it was issued. `account` is
+  who the host says the token acts as, and the address the host attributes that account's commits to. A connection
+  that can make no narrower credential than its own (on GitHub, a personal sign-in) answers `refused`; an organization
+  the host doesn't have answers `missing`.
+- `revokeToken({ id, accessToken })` revokes it at once, `{ status: "revoked" }`, also for one already expired or
+  revoked. The holder calls it as soon as its work is done, however it ended. A connector refuses to revoke its
+  connection's own credential.
+
+`write-source` on an organization reaches the source of every repository in it, so it is its own permission: neither
+`read` on the organization nor `write-source` on one repository gives it.
+
+```ts
+import { Redacted } from "effect";
+import { gitHostOrganizationClient } from "jive-resource-provider-git-host";
+
+const organization = gitHostOrganizationClient(yield* Resources.Resources, "organization");
+const answer = yield* organization.sourceToken();
+if (answer.status === "issued") {
+  // answer.token is Redacted: printing it prints <redacted>. Redacted.value(answer.token) is the token itself.
+  yield* organization.revokeToken(answer.token);
+}
+```
 
 ### Pull requests
 
@@ -221,6 +252,9 @@ const head = yield* repository.defaultBranchHead(Option.none());
 | `archiveLink(ref, maybePin)` | `issued` with the tarball's `url` and `maybeExpiresAt`, none for an address with no end, or `missing` |
 | `checkRuns(ref, maybePin)` | `found` with every check run for `ref`, or `missing` |
 | `commitSource({ pin, branch, expectedHead, title, files, deletions })` | `committed` with the new `commit`, `conflict`, or `missing` |
+
+`gitHostOrganizationClient(resources, name)` wraps a bound `organization` resource with `sourceToken()` and
+`revokeToken(token)` ([A token for the organization's repositories](#a-token-for-the-organizations-repositories)).
 
 `gitHostPullRequestClient(resources, name)` wraps a bound `pullRequest` resource with `get()`, `files()`, `comment(body)`,
 and `merge({ expectedHeadCommit, maybeMethod, maybeCommitTitle, maybeCommitMessage })`.

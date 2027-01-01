@@ -219,11 +219,19 @@ describe("GitHostComponentApi and GitHostPipelineIdentity", () => {
     type StandardFunction = "create" | "get" | "list" | "update" | "remove";
     type RepositoryOperation = "archiveLink" | "checkRuns" | "defaultBranchHead" | "sourceWriteAccess" | "dispatchLockPreparation" | "commitSource";
     type PullRequestOperation = "files" | "comment" | "merge";
+    type OrganizationOperation = "sourceToken" | "revokeToken";
     type FoundPullRequest = Extract<FunctionReturnType<Api["pullRequests"]["get"]>, { status: "found" }>["resource"];
 
     expectTypeOf<keyof Api>().toEqualTypeOf<"connection" | "organizations" | "repositories" | "pullRequests">();
     expectTypeOf<keyof Api["repositories"]>().toEqualTypeOf<StandardFunction | RepositoryOperation>();
     expectTypeOf<keyof Api["pullRequests"]>().toEqualTypeOf<StandardFunction | PullRequestOperation>();
+    expectTypeOf<keyof Api["organizations"]>().toEqualTypeOf<StandardFunction | OrganizationOperation>();
+    expectTypeOf<FunctionReturnType<Api["organizations"]["sourceToken"]>>().toEqualTypeOf<
+      | { status: "issued"; token: string; expiresAt: number; account: { login: string; email: string } }
+      | { status: "missing" }
+      | { status: "refused"; reason: string }
+    >();
+    expectTypeOf<FunctionArgs<Api["organizations"]["revokeToken"]>["accessToken"]>().toEqualTypeOf<string>();
     expectTypeOf<FunctionArgs<Api["repositories"]["checkRuns"]>["ref"]>().toEqualTypeOf<string>();
     // A call may leave out `pin` and `deletions`: an object without them is the arguments' own.
     type HeadArgs = Pick<FunctionArgs<Api["repositories"]["defaultBranchHead"]>, "pin">;
@@ -388,7 +396,7 @@ describe("what a grant on a git host is checked against", () => {
   });
 
   test("each function needs its permission", () => {
-    expect(organization.permissions).toEqual(["read", "administer"]);
+    expect(organization.permissions).toEqual(["read", "administer", "write-source"]);
     expect(organization.requires).toEqual({ create: "administer", get: "read", list: "read", update: "administer", remove: "administer" });
     expect(repository.permissions).toEqual(["read", "provision", "administer", "write-source"]);
     expect(repository.requires).toEqual({ create: "provision", get: "read", list: "read", update: "administer", remove: "administer" });
@@ -410,6 +418,10 @@ describe("what a grant on a git host is checked against", () => {
     expect(organization.permissionCapabilities).toEqual({
       read: ["Read organization details", "List organizations"],
       administer: ["Create organizations", "Update organizations", "Delete organizations"],
+      "write-source": [
+        "Get a token, good for at most an hour, that pushes branches and opens pull requests and issues in every repository of the organization",
+        "Revoke such a token before it expires",
+      ],
     });
     expect(repository.permissionCapabilities).toEqual({
       read: [
@@ -459,6 +471,18 @@ describe("what a grant on a git host is checked against", () => {
       { name: "comment", requires: "comment", authorizeOn: "resource", idArguments: [] },
       { name: "merge", requires: "merge", authorizeOn: "resource", idArguments: [] },
     ]);
-    expect(organization.operations).toEqual({});
+    const organizationDefinitions: Readonly<Record<string, OperationDefinition>> = organization.operations;
+    expect(
+      Object.entries(organizationDefinitions).map(([name, { requires, authorizeOn, idArguments, args }]) => ({
+        name,
+        requires,
+        authorizeOn,
+        idArguments,
+        args: Object.keys(args),
+      })),
+    ).toEqual([
+      { name: "sourceToken", requires: "write-source", authorizeOn: "resource", idArguments: [], args: [] },
+      { name: "revokeToken", requires: "write-source", authorizeOn: "resource", idArguments: [], args: ["accessToken"] },
+    ]);
   });
 });
