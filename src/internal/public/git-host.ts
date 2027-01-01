@@ -394,14 +394,16 @@ export const gitHost = defineResourceProvider({
           requires: "read",
         },
         /**
-         * A short-lived address that downloads one artifact `ciArtifacts` listed, by its `id`, as a zip archive of its
-         * files. The address needs no credential, so a worker that streams the download uses it as it is; it works until
-         * `expiresAt` (unix ms, none for one with no end), which may be a minute away. `expired` when the host no longer
-         * holds the artifact. A pinned read verifies both immutable IDs and the repository's current owner and name.
+         * A short-lived address that downloads one artifact `ciArtifacts` listed, by its `id` and that of the `run` it
+         * listed it under, as a zip archive of its files. The address needs no credential, so a worker that streams the
+         * download uses it as it is; it works until `expiresAt` (unix ms, none for one with no end), which may be a minute
+         * away. An artifact of any other run is `missing`, as one the repository doesn't have: the connector checks that the
+         * host says this run made it before it asks for an address. `expired` when the host no longer holds the artifact. A
+         * pinned read verifies both immutable IDs and the repository's current owner and name.
          */
         ciArtifactLink: {
           ...OPERATION_DEFAULTS,
-          args: { artifact: v.string(), pin: v.optional(repositoryPin) },
+          args: { run: v.string(), artifact: v.string(), pin: v.optional(repositoryPin) },
           returns: v.union(
             v.object({ status: v.literal("issued"), url: v.string(), expiresAt: v.union(v.number(), v.null()) }),
             v.object({ status: v.literal("expired") }),

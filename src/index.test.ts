@@ -380,7 +380,7 @@ describe("a repository's CI evidence and commit history", () => {
 
   test("each takes its own inputs and the optional pin every other repository read takes", () => {
     expect(Object.keys(ciArtifacts.args)).toEqual(["commit", "pipeline", "pin"]);
-    expect(Object.keys(ciArtifactLink.args)).toEqual(["artifact", "pin"]);
+    expect(Object.keys(ciArtifactLink.args)).toEqual(["run", "artifact", "pin"]);
     expect(Object.keys(compareCommits.args)).toEqual(["base", "head", "pin"]);
     for (const args of [ciArtifacts.args, ciArtifactLink.args, compareCommits.args]) expect(args.pin).toMatchObject({ kind: "object", isOptional: "optional" });
   });
@@ -402,7 +402,7 @@ describe("a repository's CI evidence and commit history", () => {
     expectTypeOf<Omit<Available, "expiresAt">>().toEqualTypeOf<{ status: "available"; id: string; name: string; sizeBytes: number }>();
     expectTypeOf<Extract<Artifact, { status: "expired" }>>().toEqualTypeOf<{ status: "expired"; id: string; name: string }>();
 
-    expectTypeOf<Pick<FunctionArgs<Api["repositories"]["ciArtifactLink"]>, "artifact">>().toEqualTypeOf<{ artifact: string }>();
+    expectTypeOf<Pick<FunctionArgs<Api["repositories"]["ciArtifactLink"]>, "run" | "artifact">>().toEqualTypeOf<{ run: string; artifact: string }>();
     expectTypeOf<Extract<Answer<"ciArtifactLink">, { status: "issued" }>>().toEqualTypeOf<IssuedArchive>();
     expectTypeOf<Answer<"ciArtifactLink">["status"]>().toEqualTypeOf<"issued" | "expired" | "missing" | "refused">();
 
