@@ -258,6 +258,40 @@ const answeringOrganization = (maybeExpected: Option.Option<unknown>, answer: un
 const sourceToken = "ghs_16C7e42F292c6912E7710c838347Ae178B4a";
 const account = { login: "helper[bot]", email: "41898282+helper[bot]@users.noreply.github.com" };
 
+test("reads the verified commit author identity with no arguments", async () => {
+  const found = { status: "found" as const, name: "Jive Bot", email: account.email };
+  const client = answeringOrganization(Option.some({ resource: "organization", module: "organizations", function: "authorIdentity", args: {} }), found);
+  expect(await run(() => client.authorIdentity())).toStrictEqual(Result.succeed(found));
+});
+
+test.each([
+  { name: "an unverified email", answer: { status: "unavailable", code: "unverified_email", missing: ["email"], reason: "no verified email" } },
+  { name: "a missing author", answer: { status: "unavailable", code: "missing_author", missing: ["name", "email"], reason: "no author identity" } },
+  { name: "an unsupported connector", answer: { status: "unavailable", code: "unsupported_connector", missing: [], reason: "unsupported" } },
+  { name: "a missing organization", answer: { status: "missing" } },
+  { name: "a refusal", answer: { status: "refused", reason: "no grant" } },
+])("answers $name from authorIdentity as the connector gave it", async ({ answer }) => {
+  expect(await run(() => answeringOrganization(Option.none(), answer).authorIdentity())).toEqual(Result.succeed(answer));
+});
+
+test.each([
+  { name: "an author identity without an email", answer: { status: "found", name: "Jive Bot" } },
+  { name: "an author identity without a name", answer: { status: "found", email: account.email } },
+  { name: "an author identity with a blank name", answer: { status: "found", name: "   ", email: account.email } },
+  { name: "an author identity with a blank email", answer: { status: "found", name: "Jive Bot", email: "" } },
+  { name: "an unavailable identity without a reason", answer: { status: "unavailable", code: "unverified_email", missing: ["email"] } },
+  { name: "an unavailable identity without a code", answer: { status: "unavailable", missing: ["email"], reason: "no verified email" } },
+  { name: "an unavailable identity without missing", answer: { status: "unavailable", code: "unverified_email", reason: "no verified email" } },
+  { name: "an unavailable identity with an invalid code", answer: { status: "unavailable", code: "unknown", missing: ["email"], reason: "no email" } },
+  { name: "an unavailable identity with an invalid field", answer: { status: "unavailable", code: "missing_email", missing: ["login"], reason: "no email" } },
+  { name: "an author identity carrying a secret token", answer: { status: "found", name: "Jive Bot", email: account.email, token: sourceToken } },
+  { name: "unavailable with a token", answer: { status: "unavailable", code: "missing_email", missing: ["email"], reason: "no", token: sourceToken } },
+  { name: "an issued token answer for authorIdentity", answer: { status: "issued", token: sourceToken, expiresAt: 1900000000000, account } },
+])("rejects $name", async ({ answer }) => {
+  const result = await run(() => answeringOrganization(Option.none(), answer).authorIdentity());
+  expect(Result.isFailure(result) && result.failure).toMatchObject({ _tag: "InvalidGitHostAnswer", operation: "authorIdentity" });
+});
+
 test("asks for a source token with no arguments and holds the token it answers as Redacted", async () => {
   const client = answeringOrganization(Option.some({ resource: "organization", module: "organizations", function: "sourceToken", args: {} }), {
     status: "issued",

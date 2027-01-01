@@ -35,6 +35,15 @@ const pullRequestId = segmentedId({
 
 const visibility = v.union(v.literal("public"), v.literal("private"));
 const mergeMethod = v.union(v.literal("merge"), v.literal("squash"), v.literal("rebase"));
+const authorIdentityField = v.union(v.literal("name"), v.literal("email"));
+const authorIdentityUnavailableCode = v.union(
+  v.literal("missing_name"),
+  v.literal("missing_email"),
+  v.literal("missing_author"),
+  v.literal("unverified_email"),
+  v.literal("unsupported_connector"),
+  v.literal("provider_unavailable"),
+);
 const pullRequestFileStatus = v.union(
   v.literal("added"),
   v.literal("removed"),
@@ -193,7 +202,7 @@ export const gitHost = defineResourceProvider({
       idAfterChanges: () => "unchanged",
       permissions: ["read", "administer", "write-source"],
       permissionCapabilities: {
-        read: ["Read organization details", "List organizations"],
+        read: ["Read organization details", "List organizations", "Read the verified Git commit author name and email for the selected connection"],
         administer: ["Create organizations", "Update organizations", "Delete organizations"],
         "write-source": [
           "Get a token, good for at most an hour, that pushes branches and opens pull requests and issues in every repository of the organization",
@@ -204,6 +213,23 @@ export const gitHost = defineResourceProvider({
       // never implied by `read` or by `write-source` on one repository.
       requires: { create: "administer", get: "read", list: "read", update: "administer", remove: "administer" },
       operations: {
+        /**
+         * The verified Git commit author (`name` and `email`) for the selected connection, returned without issuing
+         * source-write credentials or returning secrets. Requires only `read` on the organization and no repository
+         * declaration. Answers `unavailable` with a structured `code`, the `missing` fields, and a human-readable
+         * `reason` when the host account lacks verified or usable commit author details, and `missing` when the
+         * organization does not exist.
+         */
+        authorIdentity: {
+          ...OPERATION_DEFAULTS,
+          args: {},
+          returns: v.union(
+            v.object({ status: v.literal("found"), name: v.string(), email: v.string() }),
+            v.object({ status: v.literal("unavailable"), code: authorIdentityUnavailableCode, missing: v.array(authorIdentityField), reason: v.string() }),
+            v.object({ status: v.literal("missing") }),
+          ),
+          requires: "read",
+        },
         /**
          * A token for the organization's repositories, as a tool that speaks the host's own API needs one (a dependency
          * updater, for example): it reads and pushes source, and opens and updates pull requests and issues, in every

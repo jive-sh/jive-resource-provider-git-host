@@ -292,13 +292,23 @@ describe("GitHostComponentApi and GitHostPipelineIdentity", () => {
       | "reactToPullRequestComment"
       | "accountPermission";
     type PullRequestOperation = "files" | "comment" | "merge";
-    type OrganizationOperation = "sourceToken" | "revokeToken";
+    type OrganizationOperation = "authorIdentity" | "sourceToken" | "revokeToken";
     type FoundPullRequest = Extract<FunctionReturnType<Api["pullRequests"]["get"]>, { status: "found" }>["resource"];
 
     expectTypeOf<keyof Api>().toEqualTypeOf<"connection" | "organizations" | "repositories" | "pullRequests">();
     expectTypeOf<keyof Api["repositories"]>().toEqualTypeOf<StandardFunction | RepositoryOperation>();
     expectTypeOf<keyof Api["pullRequests"]>().toEqualTypeOf<StandardFunction | PullRequestOperation>();
     expectTypeOf<keyof Api["organizations"]>().toEqualTypeOf<StandardFunction | OrganizationOperation>();
+    expectTypeOf<keyof FunctionArgs<Api["organizations"]["authorIdentity"]>>().toEqualTypeOf<keyof FunctionArgs<Api["organizations"]["sourceToken"]>>();
+    type UnavailableAuthor = {
+      status: "unavailable";
+      code: "missing_name" | "missing_email" | "missing_author" | "unverified_email" | "unsupported_connector" | "provider_unavailable";
+      missing: Array<"name" | "email">;
+      reason: string;
+    };
+    expectTypeOf<FunctionReturnType<Api["organizations"]["authorIdentity"]>>().toEqualTypeOf<
+      { status: "found"; name: string; email: string } | UnavailableAuthor | { status: "missing" } | { status: "refused"; reason: string }
+    >();
     expectTypeOf<FunctionReturnType<Api["organizations"]["sourceToken"]>>().toEqualTypeOf<
       | { status: "issued"; token: string; expiresAt: number; account: { login: string; email: string } }
       | { status: "missing" }
@@ -489,7 +499,7 @@ describe("what a grant on a git host is checked against", () => {
     }
 
     expect(organization.permissionCapabilities).toEqual({
-      read: ["Read organization details", "List organizations"],
+      read: ["Read organization details", "List organizations", "Read the verified Git commit author name and email for the selected connection"],
       administer: ["Create organizations", "Update organizations", "Delete organizations"],
       "write-source": [
         "Get a token, good for at most an hour, that pushes branches and opens pull requests and issues in every repository of the organization",
@@ -566,8 +576,52 @@ describe("what a grant on a git host is checked against", () => {
         args: Object.keys(args),
       })),
     ).toEqual([
+      { name: "authorIdentity", requires: "read", authorizeOn: "resource", idArguments: [], args: [] },
       { name: "sourceToken", requires: "write-source", authorizeOn: "resource", idArguments: [], args: [] },
       { name: "revokeToken", requires: "write-source", authorizeOn: "resource", idArguments: [], args: ["accessToken"] },
+    ]);
+  });
+
+  test("organization authorIdentity exposes read-only verified author fields and no credentials", () => {
+    const operation = organization.operations.authorIdentity;
+    expect(operation.requires).toBe("read");
+    expect(operation.authorizeOn).toBe("resource");
+    expect(operation.idArguments).toEqual([]);
+    expect(Object.keys(operation.args)).toEqual([]);
+    expect(operation.returns.kind).toBe("union");
+    const fieldLists = operation.returns.members.map((member) => Object.keys(member.fields));
+    expect(fieldLists).toEqual([["status", "name", "email"], ["status", "code", "missing", "reason"], ["status"]]);
+    expect(operation.returns.members).toMatchObject([
+      { kind: "object", fields: { status: { kind: "literal", value: "found" }, name: { kind: "string" }, email: { kind: "string" } } },
+      {
+        kind: "object",
+        fields: {
+          status: { kind: "literal", value: "unavailable" },
+          code: {
+            kind: "union",
+            members: [
+              { kind: "literal", value: "missing_name" },
+              { kind: "literal", value: "missing_email" },
+              { kind: "literal", value: "missing_author" },
+              { kind: "literal", value: "unverified_email" },
+              { kind: "literal", value: "unsupported_connector" },
+              { kind: "literal", value: "provider_unavailable" },
+            ],
+          },
+          missing: {
+            kind: "array",
+            element: {
+              kind: "union",
+              members: [
+                { kind: "literal", value: "name" },
+                { kind: "literal", value: "email" },
+              ],
+            },
+          },
+          reason: { kind: "string" },
+        },
+      },
+      { kind: "object", fields: { status: { kind: "literal", value: "missing" } } },
     ]);
   });
 });
