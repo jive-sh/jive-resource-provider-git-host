@@ -41,7 +41,9 @@ export {
   type Refused,
   type ReplyToPullRequestAnswer,
   type RepositoryPin,
+  type RepositorySubmodule,
   type ResourceCalls,
   type RevokeTokenAnswer,
   type SourceTokenAnswer,
+  type SubmodulesAnswer,
 } from "./internal/public/client";

@@ -133,6 +133,98 @@ test("reads check runs with optional pin and decodes null fields as Option", asy
   );
 });
 
+const childCommit = "1111111111111111111111111111111111111111";
+const vendorCommit = "2222222222222222222222222222222222222222";
+
+test("reads direct submodules unpinned or pinned to a commit, empty or populated", async () => {
+  const empty = { status: "complete" as const, commit: head, submodules: [] };
+  const unpinned = answering(Option.some({ resource: "skills", module: "repositories", function: "submodules", args: {} }), empty);
+  expect(await run(() => unpinned.submodules(Option.none()))).toEqual(Result.succeed(empty));
+
+  const populated = {
+    status: "complete" as const,
+    commit: head,
+    submodules: [
+      { path: "packages/sub", repository: "acme/child", commit: childCommit },
+      { path: "vendor/shared-lib", repository: "Other-Org/My.Lib_1", commit: vendorCommit },
+    ],
+  };
+  const pinned = answering(Option.some({ resource: "skills", module: "repositories", function: "submodules", args: { commit: head } }), populated);
+  expect(await run(() => pinned.submodules(Option.some(head)))).toEqual(Result.succeed(populated));
+});
+
+test.each([
+  { name: "an incomplete submodule listing", answer: { status: "incomplete", reason: "gitlink packages/sub has no entry in .gitmodules" } },
+  { name: "a missing repository or commit", answer: { status: "missing" } },
+  { name: "a refused submodule read", answer: { status: "refused", reason: "no read grant" } },
+])("answers $name as the connector gave it", async ({ answer }) => {
+  expect(await run(() => answering(Option.none(), answer).submodules(Option.none()))).toEqual(Result.succeed(answer));
+});
+
+const validSubmodule = { path: "packages/sub", repository: "acme/child", commit: childCommit };
+
+test.each([
+  { name: "a parent-traversal submodule path", answer: { status: "complete", commit: head, submodules: [{ ...validSubmodule, path: "../escape" }] } },
+  { name: "an absolute submodule path", answer: { status: "complete", commit: head, submodules: [{ ...validSubmodule, path: "/abs" }] } },
+  { name: "a dot-segment submodule path", answer: { status: "complete", commit: head, submodules: [{ ...validSubmodule, path: "a/./b" }] } },
+  { name: "an inner parent-traversal path", answer: { status: "complete", commit: head, submodules: [{ ...validSubmodule, path: "a/../b" }] } },
+  { name: "a single dot submodule path", answer: { status: "complete", commit: head, submodules: [{ ...validSubmodule, path: "." }] } },
+  { name: "a double dot submodule path", answer: { status: "complete", commit: head, submodules: [{ ...validSubmodule, path: ".." }] } },
+  { name: "a backslash submodule path", answer: { status: "complete", commit: head, submodules: [{ ...validSubmodule, path: "a\\b" }] } },
+  { name: "a double-slash submodule path", answer: { status: "complete", commit: head, submodules: [{ ...validSubmodule, path: "a//b" }] } },
+  { name: "a trailing-slash submodule path", answer: { status: "complete", commit: head, submodules: [{ ...validSubmodule, path: "packages/sub/" }] } },
+  { name: "an empty submodule path", answer: { status: "complete", commit: head, submodules: [{ ...validSubmodule, path: "" }] } },
+  {
+    name: "a NUL control character in submodule path",
+    answer: { status: "complete", commit: head, submodules: [{ ...validSubmodule, path: `a${String.fromCharCode(0)}b` }] },
+  },
+  { name: "a newline control character in submodule path", answer: { status: "complete", commit: head, submodules: [{ ...validSubmodule, path: "a\nb" }] } },
+  {
+    name: "a DEL control character in submodule path",
+    answer: { status: "complete", commit: head, submodules: [{ ...validSubmodule, path: `a${String.fromCharCode(0x7f)}b` }] },
+  },
+  { name: "a short top-level commit", answer: { status: "complete", commit: "f085c97", submodules: [] } },
+  { name: "an uppercase top-level commit", answer: { status: "complete", commit: head.toUpperCase(), submodules: [] } },
+  { name: "a non-hex top-level commit", answer: { status: "complete", commit: "g".repeat(40), submodules: [] } },
+  { name: "a short submodule commit", answer: { status: "complete", commit: head, submodules: [{ ...validSubmodule, commit: "1111111" }] } },
+  { name: "an uppercase submodule commit", answer: { status: "complete", commit: head, submodules: [{ ...validSubmodule, commit: "A".repeat(40) }] } },
+  {
+    name: "a URL instead of a canonical repository id",
+    answer: { status: "complete", commit: head, submodules: [{ ...validSubmodule, repository: "https://github.com/acme/child.git" }] },
+  },
+  {
+    name: "an SSH URL instead of a canonical repository id",
+    answer: { status: "complete", commit: head, submodules: [{ ...validSubmodule, repository: "git@github.com:acme/child.git" }] },
+  },
+  { name: "a single-segment repository id", answer: { status: "complete", commit: head, submodules: [{ ...validSubmodule, repository: "acme" }] } },
+  { name: "a dot repository name", answer: { status: "complete", commit: head, submodules: [{ ...validSubmodule, repository: "acme/." }] } },
+  { name: "a double-dot repository name", answer: { status: "complete", commit: head, submodules: [{ ...validSubmodule, repository: "acme/.." }] } },
+  { name: "an invalid owner in repository id", answer: { status: "complete", commit: head, submodules: [{ ...validSubmodule, repository: "-acme/child" }] } },
+  { name: "a three-segment repository id", answer: { status: "complete", commit: head, submodules: [{ ...validSubmodule, repository: "acme/a/b" }] } },
+  {
+    name: "duplicate submodule paths",
+    answer: {
+      status: "complete",
+      commit: head,
+      submodules: [validSubmodule, { path: "packages/sub", repository: "acme/other", commit: vendorCommit }],
+    },
+  },
+  { name: "an incomplete answer without reason", answer: { status: "incomplete" } },
+  { name: "an incomplete answer with blank reason", answer: { status: "incomplete", reason: "   " } },
+  { name: "an extra token field on complete", answer: { status: "complete", commit: head, submodules: [], token: "ghs_secret" } },
+  { name: "an extra token field on a submodule entry", answer: { status: "complete", commit: head, submodules: [{ ...validSubmodule, token: "ghs_secret" }] } },
+  {
+    name: "an extra archiveUrl field on a submodule entry",
+    answer: { status: "complete", commit: head, submodules: [{ ...validSubmodule, archiveUrl: "https://codeload.github.com/acme/child/tar.gz/x" }] },
+  },
+  { name: "an extra token field on incomplete", answer: { status: "incomplete", reason: "truncated", token: "ghs_secret" } },
+  { name: "an extra token field on missing", answer: { status: "missing", token: "ghs_secret" } },
+  { name: "an extra token field on refused", answer: { status: "refused", reason: "no grant", token: "ghs_secret" } },
+])("rejects submodules answer with $name", async ({ answer }) => {
+  const result = await run(() => answering(Option.none(), answer).submodules(Option.none()));
+  expect(Result.isFailure(result) && result.failure).toMatchObject({ _tag: "InvalidGitHostAnswer", operation: "submodules" });
+});
+
 const answeringPr = (maybeExpected: Option.Option<unknown>, answer: unknown) =>
   gitHostPullRequestClient(
     {

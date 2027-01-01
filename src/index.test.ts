@@ -279,11 +279,9 @@ describe("GitHostComponentApi and GitHostPipelineIdentity", () => {
   test("type-checks component modules, operations, and pipeline identity", () => {
     type Api = GitHostComponentApi;
     type StandardFunction = "create" | "get" | "list" | "update" | "remove";
+    type RepositoryReadOperation = "archiveLink" | "checkRuns" | "defaultBranchHead" | "sourceWriteAccess" | "submodules";
     type RepositoryOperation =
-      | "archiveLink"
-      | "checkRuns"
-      | "defaultBranchHead"
-      | "sourceWriteAccess"
+      | RepositoryReadOperation
       | "dispatchLockPreparation"
       | "commitSource"
       | "pullRequestConversation"
@@ -312,6 +310,15 @@ describe("GitHostComponentApi and GitHostPipelineIdentity", () => {
     expectTypeOf<Required<HeadArgs>>().toEqualTypeOf<{ pin: { repositoryImmutableId: string; ownerImmutableId: string } }>();
     expectTypeOf<FunctionReturnType<Api["repositories"]["defaultBranchHead"]>>().toEqualTypeOf<
       { status: "found"; branch: string; headCommit: string } | { status: "missing" } | { status: "refused"; reason: string }
+    >();
+    type SubmodulesArgs = Pick<FunctionArgs<Api["repositories"]["submodules"]>, "commit">;
+    expectTypeOf<Record<never, never>>().toExtend<SubmodulesArgs>();
+    expectTypeOf<Required<SubmodulesArgs>>().toEqualTypeOf<{ commit: string }>();
+    expectTypeOf<FunctionReturnType<Api["repositories"]["submodules"]>>().toEqualTypeOf<
+      | { status: "complete"; commit: string; submodules: Array<{ path: string; repository: string; commit: string }> }
+      | { status: "incomplete"; reason: string }
+      | { status: "missing" }
+      | { status: "refused"; reason: string }
     >();
     type CommitChanges = Pick<FunctionArgs<Api["repositories"]["commitSource"]>, "files" | "deletions">;
     expectTypeOf<{ files: Array<{ path: string; contents: string }> }>().toExtend<CommitChanges>();
@@ -502,6 +509,7 @@ describe("what a grant on a git host is checked against", () => {
         "Read the default branch head commit and download source archives",
         "Read check runs for branches, tags, and commits",
         "Check whether the connected account has write access to repository source",
+        "Read direct submodule paths, repositories, and pinned commits at a commit",
         "Read the conversation comments and reactions of the repository's pull requests",
         "Read an account's role on the repository",
       ],
@@ -540,6 +548,7 @@ describe("what a grant on a git host is checked against", () => {
       { name: "checkRuns", requires: "read", authorizeOn: "resource", idArguments: [] },
       { name: "defaultBranchHead", requires: "read", authorizeOn: "resource", idArguments: [] },
       { name: "sourceWriteAccess", requires: "read", authorizeOn: "resource", idArguments: [] },
+      { name: "submodules", requires: "read", authorizeOn: "resource", idArguments: [] },
       { name: "dispatchLockPreparation", requires: "write-source", authorizeOn: "resource", idArguments: [] },
       { name: "commitSource", requires: "write-source", authorizeOn: "resource", idArguments: [] },
       { name: "pullRequestConversation", requires: "read", authorizeOn: "resource", idArguments: [] },
@@ -569,5 +578,33 @@ describe("what a grant on a git host is checked against", () => {
       { name: "sourceToken", requires: "write-source", authorizeOn: "resource", idArguments: [], args: [] },
       { name: "revokeToken", requires: "write-source", authorizeOn: "resource", idArguments: [], args: ["accessToken"] },
     ]);
+  });
+
+  test("repository.operations.submodules declares an optional commit argument and exact credential-free union returns", () => {
+    const { submodules } = repository.operations;
+    expect(submodules.requires).toBe("read");
+    expect(submodules.authorizeOn).toBe("resource");
+    expect(submodules.idArguments).toEqual([]);
+    expect(Object.keys(submodules.args)).toEqual(["commit"]);
+    expect(submodules.args.commit).toMatchObject({ kind: "string", isOptional: "optional" });
+
+    expect(submodules.returns.kind).toBe("union");
+    const [complete, incomplete, missing] = submodules.returns.members;
+    expect(Object.keys(complete.fields)).toEqual(["status", "commit", "submodules"]);
+    expect(complete.fields.status).toMatchObject({ kind: "literal", value: "complete", isOptional: "required" });
+    expect(complete.fields.commit).toMatchObject({ kind: "string", isOptional: "required" });
+    expect(complete.fields.submodules.kind).toBe("array");
+    expect(complete.fields.submodules.element.kind).toBe("object");
+    expect(Object.keys(complete.fields.submodules.element.fields)).toEqual(["path", "repository", "commit"]);
+    for (const field of ["path", "repository", "commit"] as const) {
+      expect(complete.fields.submodules.element.fields[field]).toMatchObject({ kind: "string", isOptional: "required" });
+    }
+
+    expect(Object.keys(incomplete.fields)).toEqual(["status", "reason"]);
+    expect(incomplete.fields.status).toMatchObject({ kind: "literal", value: "incomplete", isOptional: "required" });
+    expect(incomplete.fields.reason).toMatchObject({ kind: "string", isOptional: "required" });
+
+    expect(Object.keys(missing.fields)).toEqual(["status"]);
+    expect(missing.fields.status).toMatchObject({ kind: "literal", value: "missing", isOptional: "required" });
   });
 });
