@@ -11,6 +11,7 @@ export {
 export {
   commitSourceArguments,
   gitHostClient,
+  gitHostOrganizationClient,
   gitHostPullRequestClient,
   InvalidGitHostAnswer,
   type ArchiveLinkAnswer,
@@ -30,4 +31,6 @@ export {
   type Refused,
   type RepositoryPin,
   type ResourceCalls,
+  type RevokeTokenAnswer,
+  type SourceTokenAnswer,
 } from "./internal/public/client";

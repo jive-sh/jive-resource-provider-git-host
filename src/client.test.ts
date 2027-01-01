@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
-import { Effect, Option, Result, Schema } from "effect";
-import { commitSourceArguments, gitHostClient, gitHostPullRequestClient } from "./index";
+import { Effect, Option, Redacted, Result, Schema } from "effect";
+import { commitSourceArguments, gitHostClient, gitHostOrganizationClient, gitHostPullRequestClient } from "./index";
 
 /** What a connector answers, as JSON writes it: a null where a client has none. */
 const parseAnswer = Schema.decodeSync(Schema.fromJsonString(Schema.Unknown));
@@ -242,4 +242,59 @@ test("reads a pull request, its files, posts a comment, and merges with expected
       ),
     ).toEqual(Result.succeed(answer));
   }
+});
+
+const answeringOrganization = (maybeExpected: Option.Option<unknown>, answer: unknown) =>
+  gitHostOrganizationClient(
+    {
+      *call(input) {
+        if (Option.isSome(maybeExpected)) expect<unknown>(input).toStrictEqual(maybeExpected.value);
+        return answer;
+      },
+    },
+    "organization",
+  );
+
+const sourceToken = "ghs_16C7e42F292c6912E7710c838347Ae178B4a";
+const account = { login: "helper[bot]", email: "41898282+helper[bot]@users.noreply.github.com" };
+
+test("asks for a source token with no arguments and holds the token it answers as Redacted", async () => {
+  const client = answeringOrganization(Option.some({ resource: "organization", module: "organizations", function: "sourceToken", args: {} }), {
+    status: "issued",
+    token: sourceToken,
+    expiresAt: 1900000000000,
+    account,
+  });
+  const answer = Result.getOrThrow(await run(() => client.sourceToken()));
+  if (answer.status !== "issued") throw new Error(`expected a token, got ${answer.status}`);
+  expect(Redacted.value(answer.token)).toBe(sourceToken);
+  expect({ ...answer, token: "token" }).toEqual({ status: "issued", token: "token", expiresAt: 1900000000000, account });
+  // Whatever prints the answer prints no token.
+  expect(String(answer.token)).not.toContain(sourceToken);
+});
+
+test.each([
+  { name: "a missing organization", answer: { status: "missing" } },
+  { name: "a refusal", answer: { status: "refused", reason: "GitHub makes no narrower credential from this sign-in" } },
+])("answers $name as the connector gave it", async ({ answer }) => {
+  expect(await run(() => answeringOrganization(Option.none(), answer).sourceToken())).toEqual(Result.succeed(answer));
+});
+
+test.each([
+  { name: "a token answer without its expiry", answer: { status: "issued", token: sourceToken, account } },
+  { name: "a token answer without its account", answer: { status: "issued", token: sourceToken, expiresAt: 1900000000000 } },
+  { name: "an expiry that is no time", answer: { status: "issued", token: sourceToken, expiresAt: Number.NaN, account } },
+])("rejects $name", async ({ answer }) => {
+  const result = await run(() => answeringOrganization(Option.none(), answer).sourceToken());
+  expect(Result.isFailure(result) && result.failure).toMatchObject({ _tag: "InvalidGitHostAnswer", operation: "sourceToken" });
+});
+
+test("gives a token back by sending it as accessToken, and answers revoked or the refusal", async () => {
+  const client = answeringOrganization(
+    Option.some({ resource: "organization", module: "organizations", function: "revokeToken", args: { accessToken: sourceToken } }),
+    { status: "revoked" },
+  );
+  expect(await run(() => client.revokeToken(Redacted.make(sourceToken)))).toEqual(Result.succeed({ status: "revoked" }));
+  const refused = { status: "refused", reason: "that is the connection's own credential" } as const;
+  expect(await run(() => answeringOrganization(Option.none(), refused).revokeToken(Redacted.make(sourceToken)))).toEqual(Result.succeed(refused));
 });

@@ -125,13 +125,52 @@ export const gitHost = defineResourceProvider({
       },
       listedIn: "everything",
       idAfterChanges: () => "unchanged",
-      permissions: ["read", "administer"],
+      permissions: ["read", "administer", "write-source"],
       permissionCapabilities: {
         read: ["Read organization details", "List organizations"],
         administer: ["Create organizations", "Update organizations", "Delete organizations"],
+        "write-source": [
+          "Get a token, good for at most an hour, that pushes branches and opens pull requests and issues in every repository of the organization",
+          "Revoke such a token before it expires",
+        ],
       },
+      // `write-source` on an organization reaches the source of every repository in it, so it is its own permission,
+      // never implied by `read` or by `write-source` on one repository.
       requires: { create: "administer", get: "read", list: "read", update: "administer", remove: "administer" },
-      operations: {},
+      operations: {
+        /**
+         * A token for the organization's repositories, as a tool that speaks the host's own API needs one (a dependency
+         * updater, for example): it reads and pushes source, and opens and updates pull requests and issues, in every
+         * repository the connection reaches in the organization, and nothing else. It expires at most an hour after it is
+         * issued, at `expiresAt` (unix ms). `account` is who the host says the token acts as: `login`, and the `email`
+         * the host attributes that account's commits to. The holder revokes it with `revokeToken` as soon as it is done.
+         * A connection that can make no narrower credential than its own refuses.
+         */
+        sourceToken: {
+          ...OPERATION_DEFAULTS,
+          args: {},
+          returns: v.union(
+            v.object({
+              status: v.literal("issued"),
+              token: v.string(),
+              expiresAt: v.number(),
+              account: v.object({ login: v.string(), email: v.string() }),
+            }),
+            v.object({ status: v.literal("missing") }),
+          ),
+          requires: "write-source",
+        },
+        /**
+         * Revokes a token `sourceToken` issued, at once. A token that has already expired or been revoked answers
+         * `revoked` too. Never the connection's own credential, which the connector refuses to revoke.
+         */
+        revokeToken: {
+          ...OPERATION_DEFAULTS,
+          args: { accessToken: v.string() },
+          returns: v.object({ status: v.literal("revoked") }),
+          requires: "write-source",
+        },
+      },
     }),
     repository: defineResourceType({
       module: "repositories",
