@@ -13,16 +13,22 @@ import {
 import * as providerModule from "./index";
 import {
   gitHost,
+  incompleteInitialProtection,
+  initialRepository,
   pullRequestCommentEventPayload,
   pullRequestCommentReactionEventPayload,
   pullRequestEventPayload,
   pushEventPayload,
+  readyInitialRepository,
   type GitHostComponentApi,
   type GitHostPipelineIdentity,
+  type IncompleteInitialProtection,
+  type InitialRepository,
   type PullRequestCommentEventPayload,
   type PullRequestCommentReactionEventPayload,
   type PullRequestEventPayload,
   type PushEventPayload,
+  type ReadyInitialRepository,
 } from "./index";
 
 /** What a listing under a parent is decided on. */
@@ -275,6 +281,60 @@ describe("repository pull request events", () => {
   });
 });
 
+describe("protected initial commit validators and operations", () => {
+  test("exports initialRepository, incompleteInitialProtection, and readyInitialRepository validators with expected fields", () => {
+    const { repository } = gitHost.resourceTypes;
+
+    expect(Object.keys(initialRepository.fields)).toEqual([
+      "id",
+      "immutableId",
+      "ownerImmutableId",
+      "organization",
+      "name",
+      "visibility",
+      "defaultBranch",
+      "initialDefaultBranch",
+      "url",
+    ]);
+    for (const name of ["id", "immutableId", "ownerImmutableId", "organization", "name", "defaultBranch", "initialDefaultBranch", "url"] as const) {
+      expect(initialRepository.fields[name].kind).toBe("string");
+    }
+    expect(initialRepository.fields.visibility.kind).toBe("union");
+
+    expect(Object.keys(incompleteInitialProtection.fields)).toEqual(["status", "repository", "protected", "requireSignedCommits", "reason"]);
+    expect(incompleteInitialProtection.fields.status).toMatchObject({ kind: "literal", value: "incompleteProtection" });
+    expect(incompleteInitialProtection.fields.repository).toBe(initialRepository);
+    expect(incompleteInitialProtection.fields.protected.kind).toBe("boolean");
+    expect(incompleteInitialProtection.fields.requireSignedCommits.kind).toBe("boolean");
+    expect(incompleteInitialProtection.fields.reason.kind).toBe("string");
+
+    expect(Object.keys(readyInitialRepository.fields)).toEqual(["status", "resource", "commit"]);
+    expect(readyInitialRepository.fields.status).toMatchObject({ kind: "literal", value: "ready" });
+    expect(readyInitialRepository.fields.resource).toBe(repository.resource);
+    expect(readyInitialRepository.fields.commit.kind).toBe("string");
+
+    expect(Object.keys(repository.operations.prepareInitialRepository.args)).toEqual([
+      "visibility",
+      "defaultBranch",
+      "requireSignedCommits",
+      "expectedRepositoryImmutableId",
+      "expectedOwnerImmutableId",
+      "expectedCommit",
+    ]);
+    expect(Object.keys(repository.operations.completeInitialCommit.args)).toEqual([
+      "repositoryImmutableId",
+      "ownerImmutableId",
+      "visibility",
+      "defaultBranch",
+      "commit",
+      "requireSignedCommits",
+    ]);
+    for (const name of ["prepareInitialRepository", "completeInitialCommit"] as const) {
+      expect(/^[a-z][A-Za-z0-9]*$/.test(name)).toBe(true);
+    }
+  });
+});
+
 describe("GitHostComponentApi and GitHostPipelineIdentity", () => {
   test("type-checks component modules, operations, and pipeline identity", () => {
     type Api = GitHostComponentApi;
@@ -290,9 +350,12 @@ describe("GitHostComponentApi and GitHostPipelineIdentity", () => {
       | "replyToPullRequest"
       | "editPullRequestComment"
       | "reactToPullRequestComment"
-      | "accountPermission";
+      | "accountPermission"
+      | "prepareInitialRepository"
+      | "completeInitialCommit";
     type PullRequestOperation = "files" | "comment" | "merge";
     type OrganizationOperation = "sourceToken" | "revokeToken";
+    type FoundRepository = Extract<FunctionReturnType<Api["repositories"]["get"]>, { status: "found" }>["resource"];
     type FoundPullRequest = Extract<FunctionReturnType<Api["pullRequests"]["get"]>, { status: "found" }>["resource"];
 
     expectTypeOf<keyof Api>().toEqualTypeOf<"connection" | "organizations" | "repositories" | "pullRequests">();
@@ -316,6 +379,78 @@ describe("GitHostComponentApi and GitHostPipelineIdentity", () => {
     type CommitChanges = Pick<FunctionArgs<Api["repositories"]["commitSource"]>, "files" | "deletions">;
     expectTypeOf<{ files: Array<{ path: string; contents: string }> }>().toExtend<CommitChanges>();
     expectTypeOf<Required<CommitChanges>>().toEqualTypeOf<{ files: Array<{ path: string; contents: string }>; deletions: Array<{ path: string }> }>();
+
+    expectTypeOf<InitialRepository>().toEqualTypeOf<{
+      id: string;
+      immutableId: string;
+      ownerImmutableId: string;
+      organization: string;
+      name: string;
+      visibility: "public" | "private";
+      defaultBranch: string;
+      initialDefaultBranch: string;
+      url: string;
+    }>();
+    expectTypeOf<IncompleteInitialProtection>().toEqualTypeOf<{
+      status: "incompleteProtection";
+      repository: InitialRepository;
+      protected: boolean;
+      requireSignedCommits: boolean;
+      reason: string;
+    }>();
+    expectTypeOf<ReadyInitialRepository>().toEqualTypeOf<{
+      status: "ready";
+      resource: FoundRepository;
+      commit: string;
+    }>();
+
+    type PrepareArgs = Pick<
+      FunctionArgs<Api["repositories"]["prepareInitialRepository"]>,
+      "id" | "visibility" | "defaultBranch" | "requireSignedCommits" | "expectedRepositoryImmutableId" | "expectedOwnerImmutableId" | "expectedCommit"
+    >;
+    expectTypeOf<{ id: string; visibility: "private"; defaultBranch: string }>().toExtend<PrepareArgs>();
+    expectTypeOf<Required<PrepareArgs>>().toEqualTypeOf<{
+      id: string;
+      visibility: "public" | "private";
+      defaultBranch: string;
+      requireSignedCommits: boolean;
+      expectedRepositoryImmutableId: string;
+      expectedOwnerImmutableId: string;
+      expectedCommit: string;
+    }>();
+    expectTypeOf<FunctionReturnType<Api["repositories"]["prepareInitialRepository"]>>().toEqualTypeOf<
+      | { status: "awaitingInitialCommit"; repository: InitialRepository }
+      | ReadyInitialRepository
+      | IncompleteInitialProtection
+      | { status: "inProgress"; retryAfterSeconds: number }
+      | { status: "refused"; reason: string }
+    >();
+
+    type CompleteArgs = Pick<
+      FunctionArgs<Api["repositories"]["completeInitialCommit"]>,
+      "id" | "repositoryImmutableId" | "ownerImmutableId" | "visibility" | "defaultBranch" | "commit" | "requireSignedCommits"
+    >;
+    expectTypeOf<{
+      id: string;
+      repositoryImmutableId: string;
+      ownerImmutableId: string;
+      visibility: "private";
+      defaultBranch: string;
+      commit: string;
+    }>().toExtend<CompleteArgs>();
+    expectTypeOf<Required<CompleteArgs>>().toEqualTypeOf<{
+      id: string;
+      repositoryImmutableId: string;
+      ownerImmutableId: string;
+      visibility: "public" | "private";
+      defaultBranch: string;
+      commit: string;
+      requireSignedCommits: boolean;
+    }>();
+    expectTypeOf<FunctionReturnType<Api["repositories"]["completeInitialCommit"]>>().toEqualTypeOf<
+      ReadyInitialRepository | IncompleteInitialProtection | { status: "missing" } | { status: "refused"; reason: string }
+    >();
+
     expectTypeOf<FoundPullRequest["state"]>().toEqualTypeOf<"open" | "closed" | "merged">();
     expectTypeOf<FoundPullRequest["author"]>().toEqualTypeOf<FoundPullRequest["body"]>();
     expectTypeOf<FoundPullRequest["labels"]>().toEqualTypeOf<Array<string>>();
@@ -531,7 +666,7 @@ describe("what a grant on a git host is checked against", () => {
     expect(Object.keys(pullRequest.resource.fields)).not.toContain("immutableId");
   });
 
-  test("each operation needs its permission on the resource its id names, and takes no other id", () => {
+  test("each operation declares its permission, authorization target, and idArguments", () => {
     const repositoryDefinitions: Readonly<Record<string, OperationDefinition>> = repository.operations;
     expect(
       Object.entries(repositoryDefinitions).map(([name, { requires, authorizeOn, idArguments }]) => ({ name, requires, authorizeOn, idArguments })),
@@ -547,6 +682,8 @@ describe("what a grant on a git host is checked against", () => {
       { name: "editPullRequestComment", requires: "comment", authorizeOn: "resource", idArguments: [] },
       { name: "reactToPullRequestComment", requires: "comment", authorizeOn: "resource", idArguments: [] },
       { name: "accountPermission", requires: "read", authorizeOn: "resource", idArguments: [] },
+      { name: "prepareInitialRepository", requires: "provision", authorizeOn: "createdIn", idArguments: [] },
+      { name: "completeInitialCommit", requires: "provision", authorizeOn: "createdIn", idArguments: [] },
     ]);
     const pullRequestDefinitions: Readonly<Record<string, OperationDefinition>> = pullRequest.operations;
     expect(

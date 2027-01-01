@@ -48,6 +48,71 @@ const pullRequestFileStatus = v.union(
 /** The host's own lasting ids of a repository and its owner, which a read under a grant pinned to that repository names. */
 const repositoryPin = v.object({ repositoryImmutableId: v.string(), ownerImmutableId: v.string() });
 
+const repositoryResource = v.object({
+  id: v.string(),
+  /** The host's own lasting id, which a grant may pin: a name can be given to another repository later. */
+  immutableId: v.string(),
+  /** The host's lasting id of the account that currently owns this repository. */
+  ownerImmutableId: v.string(),
+  organization: v.string(),
+  name: v.string(),
+  visibility,
+  defaultBranch: v.string(),
+  /** Whether force pushes to and deletion of the default branch are refused, for administrators too. */
+  protected: v.boolean(),
+  /** Whether pushes require verified commit signatures. Older connectors may omit this field. */
+  requireSignedCommits: v.optional(v.boolean()),
+  url: v.string(),
+});
+
+/**
+ * Identity and branch metadata for a newly prepared empty repository before its initial commit has been finalized.
+ * `defaultBranch` is the target default branch requested by the caller; `initialDefaultBranch` is the host's initial
+ * default branch reported on the empty repository when it differs.
+ */
+export const initialRepository = v.object({
+  id: v.string(),
+  immutableId: v.string(),
+  ownerImmutableId: v.string(),
+  organization: v.string(),
+  name: v.string(),
+  visibility,
+  defaultBranch: v.string(),
+  initialDefaultBranch: v.string(),
+  url: v.string(),
+});
+
+/** The inferred value type of {@link initialRepository}. */
+export type InitialRepository = Infer<typeof initialRepository>;
+
+/**
+ * Returned when an initial repository was created or recognized (returning its `immutableId` and `ownerImmutableId` so
+ * retries stay pinned), but branch protection or commit-signature enforcement could not be applied or verified.
+ */
+export const incompleteInitialProtection = v.object({
+  status: v.literal("incompleteProtection"),
+  repository: initialRepository,
+  protected: v.boolean(),
+  requireSignedCommits: v.boolean(),
+  reason: v.string(),
+});
+
+/** The inferred value type of {@link incompleteInitialProtection}. */
+export type IncompleteInitialProtection = Infer<typeof incompleteInitialProtection>;
+
+/**
+ * Returned when a repository's initial commit has been verified on `defaultBranch` with protection (and commit signing,
+ * unless disabled) confirmed on read-back. `commit` is the verified root commit SHA.
+ */
+export const readyInitialRepository = v.object({
+  status: v.literal("ready"),
+  resource: repositoryResource,
+  commit: v.string(),
+});
+
+/** The inferred value type of {@link readyInitialRepository}. */
+export type ReadyInitialRepository = Infer<typeof readyInitialRepository>;
+
 /** Payload emitted for pull request lifecycle events on a repository. */
 export const pullRequestEventPayload = v.object({
   repository: v.string(),
@@ -249,22 +314,7 @@ export const gitHost = defineResourceProvider({
         defaultBranch: v.string(),
         requireSignedCommits: v.optional(v.boolean()),
       }),
-      resource: v.object({
-        id: v.string(),
-        /** The host's own lasting id, which a grant may pin: a name can be given to another repository later. */
-        immutableId: v.string(),
-        /** The host's lasting id of the account that currently owns this repository. */
-        ownerImmutableId: v.string(),
-        organization: v.string(),
-        name: v.string(),
-        visibility,
-        defaultBranch: v.string(),
-        /** Whether force pushes to and deletion of the default branch are refused, for administrators too. */
-        protected: v.boolean(),
-        /** Whether pushes require verified commit signatures. Older connectors may omit this field. */
-        requireSignedCommits: v.optional(v.boolean()),
-        url: v.string(),
-      }),
+      resource: repositoryResource,
       changes: v.object({
         name: v.optional(v.string()),
         visibility: v.optional(visibility),
@@ -476,6 +526,51 @@ export const gitHost = defineResourceProvider({
           args: { login: v.string() },
           returns: v.union(v.object({ status: v.literal("found"), role: repositoryRole }), v.object({ status: v.literal("missing") })),
           requires: "read",
+        },
+        /**
+         * Prepares an empty repository with pre-armed default-branch protection and commit-signing rulesets so a caller
+         * can push its own signed root commit and finalize with `completeInitialCommit`. Retries pin to the original
+         * repository by passing both `expectedRepositoryImmutableId` and `expectedOwnerImmutableId` (and `expectedCommit`
+         * once pushed); an existing repository is refused without modification when those IDs are omitted or disagree.
+         */
+        prepareInitialRepository: {
+          ...OPERATION_DEFAULTS,
+          authorizeOn: "createdIn",
+          args: {
+            visibility,
+            defaultBranch: v.string(),
+            requireSignedCommits: v.optional(v.boolean()),
+            expectedRepositoryImmutableId: v.optional(v.string()),
+            expectedOwnerImmutableId: v.optional(v.string()),
+            expectedCommit: v.optional(v.string()),
+          },
+          returns: v.union(
+            v.object({ status: v.literal("awaitingInitialCommit"), repository: initialRepository }),
+            readyInitialRepository,
+            incompleteInitialProtection,
+            v.object({ status: v.literal("inProgress"), retryAfterSeconds: v.number() }),
+          ),
+          requires: "provision",
+        },
+        /**
+         * Finalizes a repository prepared by `prepareInitialRepository` after the caller pushes root commit `commit` to
+         * `defaultBranch`: verifies `repositoryImmutableId`, `ownerImmutableId`, `visibility`, single-branch root
+         * commit (with verified signature unless `requireSignedCommits` is `false`), aligns the host's default branch if
+         * needed, and confirms both branch protection and commit-signing enforcement on read-back.
+         */
+        completeInitialCommit: {
+          ...OPERATION_DEFAULTS,
+          authorizeOn: "createdIn",
+          args: {
+            repositoryImmutableId: v.string(),
+            ownerImmutableId: v.string(),
+            visibility,
+            defaultBranch: v.string(),
+            commit: v.string(),
+            requireSignedCommits: v.optional(v.boolean()),
+          },
+          returns: v.union(readyInitialRepository, incompleteInitialProtection, v.object({ status: v.literal("missing") })),
+          requires: "provision",
         },
       },
       events: {
