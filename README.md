@@ -17,7 +17,7 @@ Signing in, the gate that checks every call, and `defineConnector` belong to
 | Type | Label | Module | Is | Permissions |
 | --- | --- | --- | --- | --- |
 | `organization` | Organizations | `organizations` | An organization on the host that owns repositories | `read` (get, list), `administer` (create, update, remove), `write-source` (`sourceToken`, `revokeToken`) |
-| `repository` | Repositories | `repositories` | A git repository, created with its default branch protected | `read` (get, list, `archiveLink`, `checkRuns`, `defaultBranchHead`, `sourceWriteAccess`, `pullRequestConversation`, `accountPermission`), `provision` (create), `administer` (update, remove), `write-source` (`dispatchLockPreparation`, `commitSource`), `comment` (`replyToPullRequest`, `editPullRequestComment`, `reactToPullRequestComment`) |
+| `repository` | Repositories | `repositories` | A git repository, created with its default branch protected | `read` (get, list, `archiveLink`, `checkRuns`, `ciArtifacts`, `ciArtifactLink`, `compareCommits`, `defaultBranchHead`, `sourceWriteAccess`, `pullRequestConversation`, `accountPermission`), `provision` (create), `administer` (update, remove), `write-source` (`dispatchLockPreparation`, `commitSource`), `comment` (`replyToPullRequest`, `editPullRequestComment`, `reactToPullRequestComment`) |
 | `pullRequest` | Pull requests | `pullRequests` | A proposal to merge one branch of a repository into another | `read` (get, list, `files`), `write-source` (create, update, remove), `comment` (`comment`), `merge` (`merge`) |
 
 An organization's id is its name. A repository's id is `<organization>/<name>`. The first part identifies the owner.
@@ -268,6 +268,57 @@ A deletion of a path the branch doesn't have at `expectedHead` refuses the whole
 invalid path does. It is not a `conflict`: the head is the one the caller read, so reading it again would answer the
 same commit, and the same tree without that path.
 
+### CI artifacts and commit history
+
+A workflow that works from what CI kept for a commit, such as screenshots taken on the default branch, finds the run,
+downloads what it needs, and asks how the commit relates to the last one it handled. It declares the repository with
+`read`; a connector may need the host's own permission to read CI as well (see [Implementing it](#implementing-it)).
+Each takes the optional `pin` of `checkRuns`.
+
+- `ciArtifacts({ id, commit, pipeline })` reads one pipeline's runs for `commit`. `pipeline` is the path of the
+  pipeline's definition in the repository, the file the host runs it from, so no connector guesses which of several
+  pipelines is meant. Only runs the host started for `commit` on the default branch count; a pull request's run of the
+  same commit doesn't. It answers:
+  - `{ status: "finished", run, artifacts }` for the newest run that has finished, however it ended: a run whose deploy
+    failed counts. `run` is `{ id, url }`, the host's id of the run and where a person sees it.
+  - `{ status: "running", run }` while no run has finished and one is waiting or running. A run started again is running
+    until its new attempt ends.
+  - `{ status: "noRun" }` when the pipeline has no run for the commit, also for a commit the host doesn't have.
+  - `{ status: "missing" }` when the repository doesn't exist or no longer matches the pin.
+
+  `artifacts` holds every artifact of the run once, by the name the pipeline gave it, never a partial list; a run with
+  more than 1,000 is refused. Each is `{ status: "available", id, name, sizeBytes, expiresAt }` or, once the host no
+  longer holds it, `{ status: "expired", id, name }`. `sizeBytes` is what a download of it holds. `expiresAt` is when the
+  host may delete it, unix ms, or null when it sets no date, which is no promise that it keeps it: a host may keep an
+  artifact past its date, or delete one before. No host promises a hash of an artifact, so none is answered.
+- `ciArtifactLink({ id, artifact })` answers `{ status: "issued", url, expiresAt }`: an address that downloads the
+  artifact `ciArtifacts` listed under that `id`, as a zip archive of its files. It needs no credential, so a worker
+  streams the download from it directly; an artifact can be far larger than a Convex action holds (a docs site's build
+  output is 82 MB). It may work for as little as a minute, so ask for it right before the download. It answers
+  `{ status: "expired" }` when the host no longer holds the artifact, and `{ status: "missing" }` when the repository has
+  no such artifact.
+- `compareCommits({ id, base, head })` says how `head`'s history relates to `base`'s, two whole commit ids:
+  - `{ status: "identical" }`;
+  - `{ status: "ahead", aheadBy }` when `head` descends from `base`, by that many commits;
+  - `{ status: "behind", behindBy }` when `base` descends from `head`;
+  - `{ status: "diverged", mergeBase, aheadBy, behindBy }` when each has commits the other lacks, with their newest
+    common commit;
+  - `{ status: "unrelated" }` when they share none.
+
+  A commit the host still holds answers by its history even when no branch holds it any more, so one a force push left
+  behind is usually `diverged`; one the host no longer has is `{ status: "commitMissing" }`.
+
+```ts
+const found = yield* repository.ciArtifacts({ commit: head.headCommit, pipeline: ".ci/pipeline.yml" }, Option.none());
+if (found.status === "finished") {
+  // [{ status: "available", id: "901", name: "build-output", sizeBytes: 82000000, maybeExpiresAt: Option.some(…) }, …]
+  const link = yield* repository.ciArtifactLink("901", Option.none());
+  // { status: "issued", url: "https://…", maybeExpiresAt: Option.some(…) }: hand the url to a worker, never to a log
+}
+const history = yield* repository.compareCommits({ base: verifiedThrough, head: head.headCommit }, Option.none());
+// { status: "ahead", aheadBy: 3 }, or diverged, unrelated, commitMissing after a force push
+```
+
 The definition is in `src/internal/public/git-host.ts`.
 
 ## Workflow steps
@@ -296,6 +347,9 @@ const head = yield* repository.defaultBranchHead(Option.none());
 | `archiveLink(ref, maybePin)` | `issued` with the tarball's `url` and `maybeExpiresAt`, none for an address with no end, or `missing` |
 | `checkRuns(ref, maybePin)` | `found` with every check run for `ref`, or `missing` |
 | `commitSource({ pin, branch, expectedHead, title, files, deletions })` | `committed` with the new `commit`, `conflict`, or `missing` |
+| `ciArtifacts({ commit, pipeline }, maybePin)` | `finished` with `run` and every artifact (`maybeExpiresAt` on one `available`), `running` with `run`, `noRun`, or `missing` |
+| `ciArtifactLink(artifact, maybePin)` | `issued` with the zip's `url` and `maybeExpiresAt`, `expired`, or `missing` |
+| `compareCommits({ base, head }, maybePin)` | `identical`, `ahead` with `aheadBy`, `behind` with `behindBy`, `diverged` with `mergeBase` and both counts, `unrelated`, `commitMissing`, or `missing` |
 
 `gitHostOrganizationClient(resources, name)` wraps a bound `organization` resource with `sourceToken()` and
 `revokeToken(token)` ([A token for the organization's repositories](#a-token-for-the-organizations-repositories)).
@@ -311,8 +365,8 @@ Each can also answer `refused` with a reason. An answer outside the contract fai
   `pin` is the repository's `immutableId` and `ownerImmutableId`, which `get` answers.
 - `commitSourceArguments(input)` answers exactly the arguments `commitSource` sends. A caller that must stay within a
   cap on a call's size, such as an organization's cap on a resource call's arguments, measures these.
-- The `url` of `archiveLink` lets anyone holding it download the tree until it expires, so keep it out of logs and
-  persisted workflow outputs.
+- The `url` of `archiveLink` lets anyone holding it download the tree until it expires, and that of `ciArtifactLink`
+  the artifact, so keep both out of logs and persisted workflow outputs.
 
 ## Implementing it
 
@@ -327,6 +381,10 @@ export const connector = defineConnector({ providers: [gitHost], system });
 
 Its component then exposes `GitHostComponentApi`, and the connector's build fails when the component's functions
 differ from it.
+
+`ciArtifacts` and `ciArtifactLink` read the host's CI, which some hosts gate behind a permission of their own beside the
+repository's contents. A connector whose sign-in lacks it answers `refused`, saying which permission the account must
+grant, rather than `noRun`.
 
 ## Developing
 

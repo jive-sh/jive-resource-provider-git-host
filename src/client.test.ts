@@ -1,6 +1,16 @@
 import { expect, test } from "bun:test";
-import { Effect, Option, Redacted, Result, Schema } from "effect";
-import { commitSourceArguments, gitHostClient, gitHostOrganizationClient, gitHostPullRequestClient } from "./index";
+import { Effect, Option, Predicate, Redacted, Result, Schema } from "effect";
+import { refused, serializeValidator, type SerializedValidator } from "jive-abstract-resource-provider";
+import {
+  commitSourceArguments,
+  gitHost,
+  gitHostClient,
+  gitHostOrganizationClient,
+  gitHostPullRequestClient,
+  type CiArtifactLinkAnswer,
+  type CiArtifactsAnswer,
+  type CompareCommitsAnswer,
+} from "./index";
 
 /** What a connector answers, as JSON writes it: a null where a client has none. */
 const parseAnswer = Schema.decodeSync(Schema.fromJsonString(Schema.Unknown));
@@ -382,4 +392,155 @@ test("edits only the connection's own comment, reacts as the connection, and rea
   expect(await run(() => role.accountPermission("ana"))).toEqual(Result.succeed({ status: "found", role: "write" }));
   const result = await run(() => answering(Option.none(), { status: "found", role: "maintain" }).accountPermission("ana"));
   expect(Result.isFailure(result) && result.failure).toMatchObject({ _tag: "InvalidGitHostAnswer", operation: "accountPermission" });
+});
+
+/** Whether a connector's answer, as JSON carries it, is one the provider's validator accepts: the connector's side of the contract. */
+const accepts = (validator: SerializedValidator, value: unknown): boolean => {
+  switch (validator.type) {
+    case "null":
+      return Predicate.isNull(value);
+    case "string":
+      return Predicate.isString(value);
+    case "number":
+      return Predicate.isNumber(value);
+    case "boolean":
+      return Predicate.isBoolean(value);
+    case "literal":
+      return Option.match(Option.fromNullOr(validator.value), { onNone: () => Predicate.isNull(value), onSome: (literal) => value === literal });
+    case "array":
+      return Array.isArray(value) && value.every((element) => accepts(validator.value, element));
+    case "union":
+      return validator.value.some((member) => accepts(member, value));
+    case "object":
+      return (
+        Predicate.isObject(value) &&
+        Object.entries(validator.value).every(([key, field]) => key in value || field.optional) &&
+        Object.entries(value).every(([key, element]) =>
+          Option.match(Option.fromUndefinedOr(validator.value[key]), { onNone: () => false, onSome: (field) => accepts(field.fieldType, element) }),
+        )
+      );
+    default:
+      return false;
+  }
+};
+const answerOf = (operation: "ciArtifacts" | "ciArtifactLink" | "compareCommits") =>
+  Result.getOrThrow(serializeValidator(gitHost.resourceTypes.repository.operations[operation].returns));
+const refusedAnswer = Result.getOrThrow(serializeValidator(refused));
+
+const pipeline = ".ci/pipeline.yml";
+const ciRun = { id: "8123456789", url: "https://ci.example.com/acme/skills/runs/8123456789" };
+const ciRunJson = JSON.stringify(ciRun);
+const mergeBase = "0d1b2a3c4e5f60718293a4b5c6d7e8f901234567";
+
+const ciArtifactsOutcomes = [
+  {
+    name: "a finished run with an artifact that expires, one with no date, and one the host no longer holds",
+    json: `{"status":"finished","run":${ciRunJson},"artifacts":[{"status":"available","id":"901","name":"build-output","sizeBytes":82000000,"expiresAt":1900000000000},{"status":"available","id":"902","name":"manifest","sizeBytes":0,"expiresAt":null},{"status":"expired","id":"903","name":"android-workflows-412x915"}]}`,
+    decoded: {
+      status: "finished",
+      run: ciRun,
+      artifacts: [
+        { status: "available", id: "901", name: "build-output", sizeBytes: 82_000_000, maybeExpiresAt: Option.some(1900000000000) },
+        { status: "available", id: "902", name: "manifest", sizeBytes: 0, maybeExpiresAt: Option.none() },
+        { status: "expired", id: "903", name: "android-workflows-412x915" },
+      ],
+    },
+  },
+  {
+    name: "a finished run that kept nothing",
+    json: `{"status":"finished","run":${ciRunJson},"artifacts":[]}`,
+    decoded: { status: "finished", run: ciRun, artifacts: [] },
+  },
+  { name: "a run still running", json: `{"status":"running","run":${ciRunJson}}`, decoded: { status: "running", run: ciRun } },
+  { name: "no run for the commit", json: '{"status":"noRun"}', decoded: { status: "noRun" } },
+  { name: "a missing repository", json: '{"status":"missing"}', decoded: { status: "missing" } },
+] satisfies ReadonlyArray<{ name: string; json: string; decoded: CiArtifactsAnswer }>;
+
+test.each(ciArtifactsOutcomes)("reads a pipeline's artifacts for a commit: $name", async ({ json, decoded }) => {
+  const answer = parseAnswer(json);
+  expect(accepts(answerOf("ciArtifacts"), answer)).toBe(true);
+  const unpinned = answering(Option.some({ resource: "skills", module: "repositories", function: "ciArtifacts", args: { commit: head, pipeline } }), answer);
+  expect(await run(() => unpinned.ciArtifacts({ commit: head, pipeline }, Option.none()))).toEqual(Result.succeed(decoded));
+  const pinned = answering(Option.some({ resource: "skills", module: "repositories", function: "ciArtifacts", args: { commit: head, pipeline, pin } }), answer);
+  expect(await run(() => pinned.ciArtifacts({ commit: head, pipeline }, Option.some(pin)))).toEqual(Result.succeed(decoded));
+});
+
+const ciArtifactLinkOutcomes = [
+  {
+    name: "an address that expires",
+    json: '{"status":"issued","url":"https://downloads.ci.example.com/artifacts/901.zip?sig=s","expiresAt":1900000060000}',
+    decoded: { status: "issued", url: "https://downloads.ci.example.com/artifacts/901.zip?sig=s", maybeExpiresAt: Option.some(1900000060000) },
+  },
+  {
+    name: "an address with no end",
+    json: '{"status":"issued","url":"https://downloads.ci.example.com/artifacts/901.zip","expiresAt":null}',
+    decoded: { status: "issued", url: "https://downloads.ci.example.com/artifacts/901.zip", maybeExpiresAt: Option.none() },
+  },
+  { name: "an artifact the host no longer holds", json: '{"status":"expired"}', decoded: { status: "expired" } },
+  { name: "a missing artifact or repository", json: '{"status":"missing"}', decoded: { status: "missing" } },
+] satisfies ReadonlyArray<{ name: string; json: string; decoded: CiArtifactLinkAnswer }>;
+
+test.each(ciArtifactLinkOutcomes)("asks for an artifact's download address: $name", async ({ json, decoded }) => {
+  const answer = parseAnswer(json);
+  expect(accepts(answerOf("ciArtifactLink"), answer)).toBe(true);
+  const unpinned = answering(Option.some({ resource: "skills", module: "repositories", function: "ciArtifactLink", args: { artifact: "901" } }), answer);
+  expect(await run(() => unpinned.ciArtifactLink("901", Option.none()))).toEqual(Result.succeed(decoded));
+  const pinned = answering(Option.some({ resource: "skills", module: "repositories", function: "ciArtifactLink", args: { artifact: "901", pin } }), answer);
+  expect(await run(() => pinned.ciArtifactLink("901", Option.some(pin)))).toEqual(Result.succeed(decoded));
+});
+
+const compareCommitsOutcomes = [
+  { name: "the same commit", answer: { status: "identical" } },
+  { name: "a head ahead of its base", answer: { status: "ahead", aheadBy: 3 } },
+  { name: "a head behind its base", answer: { status: "behind", behindBy: 2 } },
+  { name: "histories that diverged", answer: { status: "diverged", mergeBase, aheadBy: 5, behindBy: 1 } },
+  { name: "histories with no common commit", answer: { status: "unrelated" } },
+  { name: "a commit the host no longer has after a force push", answer: { status: "commitMissing" } },
+  { name: "a missing repository", answer: { status: "missing" } },
+] satisfies ReadonlyArray<{ name: string; answer: CompareCommitsAnswer }>;
+
+test.each(compareCommitsOutcomes)("compares two commits: $name", async ({ answer }) => {
+  expect(accepts(answerOf("compareCommits"), answer)).toBe(true);
+  const unpinned = answering(Option.some({ resource: "skills", module: "repositories", function: "compareCommits", args: { base: mergeBase, head } }), answer);
+  expect(await run(() => unpinned.compareCommits({ base: mergeBase, head }, Option.none()))).toEqual(Result.succeed(answer));
+  const pinned = answering(
+    Option.some({ resource: "skills", module: "repositories", function: "compareCommits", args: { base: mergeBase, head, pin } }),
+    answer,
+  );
+  expect(await run(() => pinned.compareCommits({ base: mergeBase, head }, Option.some(pin)))).toEqual(Result.succeed(answer));
+});
+
+test("answers a refusal of each CI and history read as the connector gave it", async () => {
+  const refusal = { status: "refused", reason: 'repository:1234 has no grant of "read" on the repository "acme/skills"' } as const;
+  expect(accepts(refusedAnswer, refusal)).toBe(true);
+  const client = answering(Option.none(), refusal);
+  expect(await run(() => client.ciArtifacts({ commit: head, pipeline }, Option.none()))).toEqual(Result.succeed(refusal));
+  expect(await run(() => client.ciArtifactLink("901", Option.none()))).toEqual(Result.succeed(refusal));
+  expect(await run(() => client.compareCommits({ base: mergeBase, head }, Option.none()))).toEqual(Result.succeed(refusal));
+});
+
+const available = { status: "available", id: "901", name: "build-output", sizeBytes: 1, expiresAt: 1900000000000 };
+const finished = (artifacts: ReadonlyArray<unknown>) => ({ status: "finished", run: ciRun, artifacts });
+
+test.each([
+  { name: "an artifact of negative size", operation: "ciArtifacts", answer: finished([{ ...available, sizeBytes: -1 }]) },
+  { name: "an artifact of a fractional size", operation: "ciArtifacts", answer: finished([{ ...available, sizeBytes: 1.5 }]) },
+  { name: "an available artifact without its size", operation: "ciArtifacts", answer: finished([{ status: "available", id: "901", name: "b", expiresAt: 1 }]) },
+  { name: "an artifact in a state no host has", operation: "ciArtifacts", answer: finished([{ ...available, status: "deleted" }]) },
+  { name: "a finished run without its run", operation: "ciArtifacts", answer: { status: "finished", artifacts: [] } },
+  { name: "a run state in the host's own words", operation: "ciArtifacts", answer: { status: "in_progress", run: ciRun } },
+  { name: "an address that isn't https", operation: "ciArtifactLink", answer: { status: "issued", url: "http://ci.example.com/901.zip", expiresAt: 1 } },
+  { name: "an address without its expiry", operation: "ciArtifactLink", answer: { status: "issued", url: "https://downloads.ci.example.com/901.zip" } },
+  { name: "a head ahead by no commit", operation: "compareCommits", answer: { status: "ahead", aheadBy: 0 } },
+  { name: "a divergence without its common commit", operation: "compareCommits", answer: { status: "diverged", aheadBy: 1, behindBy: 1 } },
+  { name: "a relation in the host's own words", operation: "compareCommits", answer: { status: "diverged_from", aheadBy: 1 } },
+])("rejects $name", async ({ operation, answer }) => {
+  const client = answering(Option.none(), answer);
+  const calls: Readonly<Record<string, () => Effect.Effect<Result.Result<unknown, unknown>>>> = {
+    ciArtifacts: () => Effect.result(Effect.gen(() => client.ciArtifacts({ commit: head, pipeline }, Option.none()))),
+    ciArtifactLink: () => Effect.result(Effect.gen(() => client.ciArtifactLink("901", Option.none()))),
+    compareCommits: () => Effect.result(Effect.gen(() => client.compareCommits({ base: mergeBase, head }, Option.none()))),
+  };
+  const result = await Effect.runPromise(Option.getOrThrow(Option.fromUndefinedOr(calls[operation]))());
+  expect(Result.isFailure(result) && result.failure).toMatchObject({ _tag: "InvalidGitHostAnswer", operation });
 });

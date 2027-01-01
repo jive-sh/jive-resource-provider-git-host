@@ -149,6 +149,24 @@ const pullRequestComment = v.object({
   reactions: v.array(v.object({ reaction: commentReaction, by: v.union(v.string(), v.null()) })),
 });
 
+/** One run of a CI pipeline: the host's id of it and where a person sees it. */
+const ciRun = v.object({ id: v.string(), url: v.string() });
+
+/**
+ * One artifact a CI run kept, by the name the pipeline gave it: `available` with the bytes a download holds and when the
+ * host may delete it (null when it sets no date), or `expired` once the host no longer holds it.
+ */
+const ciArtifact = v.union(
+  v.object({
+    status: v.literal("available"),
+    id: v.string(),
+    name: v.string(),
+    sizeBytes: v.number(),
+    expiresAt: v.union(v.number(), v.null()),
+  }),
+  v.object({ status: v.literal("expired"), id: v.string(), name: v.string() }),
+);
+
 /** Trusted pipeline issuer metadata supplied by the installed connector. Claim names describe the signed token. */
 export interface GitHostPipelineIdentity {
   readonly issuer: string;
@@ -298,6 +316,8 @@ export const gitHost = defineResourceProvider({
           "Check whether the connected account has write access to repository source",
           "Read the conversation comments and reactions of the repository's pull requests",
           "Read an account's role on the repository",
+          "Read the artifacts a commit's CI pipeline kept, and get short-lived links that download them",
+          "Compare the history of two commits",
         ],
         provision: ["Create repositories with a protected default branch"],
         administer: ["Rename repositories and change their visibility", "Enable default branch protection and signed commits", "Delete repositories"],
@@ -346,6 +366,67 @@ export const gitHost = defineResourceProvider({
                 }),
               ),
             }),
+            v.object({ status: v.literal("missing") }),
+          ),
+          requires: "read",
+        },
+        /**
+         * What the newest finished run of one of the repository's CI pipelines kept for a commit. `pipeline` names the
+         * pipeline by the path of its definition in the repository, so each host finds it without guessing. Only runs the
+         * host started for `commit` on the repository's default branch count, never a pull request's. Of those, the newest
+         * to have finished is `finished`, however it ended: a run whose deploy failed counts. With none finished, `running`
+         * names the newest still waiting or running; a run started again is running until its new attempt ends. `noRun`
+         * when the pipeline has no run for the commit, a commit the host doesn't have included. `artifacts` holds every
+         * artifact of the run once, by its name, never a partial list: a run with more than 1,000 is refused. An
+         * `available` artifact says how many bytes a download of it holds and when the host may delete it (none when the
+         * host sets no date, which is no promise it keeps it); one the host no longer holds is `expired`. A pinned read
+         * verifies both immutable IDs and the repository's current owner and name before it reads.
+         */
+        ciArtifacts: {
+          ...OPERATION_DEFAULTS,
+          args: { commit: v.string(), pipeline: v.string(), pin: v.optional(repositoryPin) },
+          returns: v.union(
+            v.object({ status: v.literal("finished"), run: ciRun, artifacts: v.array(ciArtifact) }),
+            v.object({ status: v.literal("running"), run: ciRun }),
+            v.object({ status: v.literal("noRun") }),
+            v.object({ status: v.literal("missing") }),
+          ),
+          requires: "read",
+        },
+        /**
+         * A short-lived address that downloads one artifact `ciArtifacts` listed, by its `id`, as a zip archive of its
+         * files. The address needs no credential, so a worker that streams the download uses it as it is; it works until
+         * `expiresAt` (unix ms, none for one with no end), which may be a minute away. `expired` when the host no longer
+         * holds the artifact. A pinned read verifies both immutable IDs and the repository's current owner and name.
+         */
+        ciArtifactLink: {
+          ...OPERATION_DEFAULTS,
+          args: { artifact: v.string(), pin: v.optional(repositoryPin) },
+          returns: v.union(
+            v.object({ status: v.literal("issued"), url: v.string(), expiresAt: v.union(v.number(), v.null()) }),
+            v.object({ status: v.literal("expired") }),
+            v.object({ status: v.literal("missing") }),
+          ),
+          requires: "read",
+        },
+        /**
+         * How the history of `head` relates to that of `base`, two whole commit ids: `identical`; `ahead` when `head`
+         * descends from `base`, by how many commits; `behind` when `base` descends from `head`; `diverged` when each has
+         * commits the other lacks, with their newest common commit; `unrelated` when they share none. A commit the host
+         * still holds answers by its history even when no branch holds it any more (after a force push it is usually
+         * `diverged`); `commitMissing` when the host doesn't have one of them. A pinned read verifies both immutable IDs
+         * and the repository's current owner and name before it reads.
+         */
+        compareCommits: {
+          ...OPERATION_DEFAULTS,
+          args: { base: v.string(), head: v.string(), pin: v.optional(repositoryPin) },
+          returns: v.union(
+            v.object({ status: v.literal("identical") }),
+            v.object({ status: v.literal("ahead"), aheadBy: v.number() }),
+            v.object({ status: v.literal("behind"), behindBy: v.number() }),
+            v.object({ status: v.literal("diverged"), mergeBase: v.string(), aheadBy: v.number(), behindBy: v.number() }),
+            v.object({ status: v.literal("unrelated") }),
+            v.object({ status: v.literal("commitMissing") }),
             v.object({ status: v.literal("missing") }),
           ),
           requires: "read",
