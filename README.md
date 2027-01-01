@@ -17,7 +17,7 @@ Signing in, the gate that checks every call, and `defineConnector` belong to
 | Type | Label | Module | Is | Permissions |
 | --- | --- | --- | --- | --- |
 | `organization` | Organizations | `organizations` | An organization on the host that owns repositories | `read` (get, list), `administer` (create, update, remove), `write-source` (`sourceToken`, `revokeToken`) |
-| `repository` | Repositories | `repositories` | A git repository, created with its default branch protected | `read` (get, list, `archiveLink`, `checkRuns`, `defaultBranchHead`, `sourceWriteAccess`, `pullRequestConversation`, `accountPermission`), `provision` (create), `administer` (update, remove), `write-source` (`dispatchLockPreparation`, `commitSource`), `comment` (`replyToPullRequest`, `editPullRequestComment`, `reactToPullRequestComment`) |
+| `repository` | Repositories | `repositories` | A git repository, created with its default branch protected | `read` (get, list, `archiveLink`, `checkRuns`, `defaultBranchHead`, `sourceWriteAccess`, `submodules`, `pullRequestConversation`, `accountPermission`), `provision` (create), `administer` (update, remove), `write-source` (`dispatchLockPreparation`, `commitSource`), `comment` (`replyToPullRequest`, `editPullRequestComment`, `reactToPullRequestComment`) |
 | `pullRequest` | Pull requests | `pullRequests` | A proposal to merge one branch of a repository into another | `read` (get, list, `files`), `write-source` (create, update, remove), `comment` (`comment`), `merge` (`merge`) |
 
 An organization's id is its name. A repository's id is `<organization>/<name>`. The first part identifies the owner.
@@ -225,6 +225,23 @@ It needs `read` on the repository, as `archiveLink` does. Either grant works:
   The connector checks that the host's repository and owner ids and the repository's owner and name still match before
   it reads, and answers `missing` when they don't.
 
+### Submodules
+
+To discover a repository's direct git submodules before checking out a package, call `repositories.submodules({ id, commit })`
+with `read` permission on the repository:
+
+- When `commit` is given, the connector reads that exact commit. When omitted, it resolves the repository's default
+  branch head once and reads the tree and `.gitmodules` at that single commit.
+- Answers `{ status: "complete", commit, submodules }` where each entry has `{ path, repository, commit }`: a safe
+  relative POSIX `path`, a canonical `<owner>/<repo>` `repository`, and a 40-character lowercase hex pinned `commit`.
+  A repository with no gitlinks at that commit answers `complete` with `submodules: []`.
+- Answers `{ status: "incomplete", reason }` when the tree or `.gitmodules` cannot be resolved cleanly (for example, a
+  gitlink missing from `.gitmodules`, an off-host or unparseable submodule URL, or a truncated tree listing).
+- Answers `{ status: "missing" }` when the repository, default branch, or commit does not exist.
+
+`submodules` lists only direct submodules of the repository and never returns credentials or tokens. Each submodule
+repository—and any nested submodules inside it—is authorized and read separately.
+
 ### Editing files on the default branch
 
 A workflow step that edits files in a repository reads the default branch's head, reads the tree at that commit, and
@@ -295,6 +312,7 @@ const head = yield* repository.defaultBranchHead(Option.none());
 | `defaultBranchHead(maybePin)` | `found` with `branch` and `headCommit`, or `missing` |
 | `archiveLink(ref, maybePin)` | `issued` with the tarball's `url` and `maybeExpiresAt`, none for an address with no end, or `missing` |
 | `checkRuns(ref, maybePin)` | `found` with every check run for `ref`, or `missing` |
+| `submodules(maybeCommit)` | `complete` with `commit` and direct `submodules` (`path`, `repository`, `commit`), `incomplete` with `reason`, or `missing` |
 | `commitSource({ pin, branch, expectedHead, title, files, deletions })` | `committed` with the new `commit`, `conflict`, or `missing` |
 
 `gitHostOrganizationClient(resources, name)` wraps a bound `organization` resource with `sourceToken()` and

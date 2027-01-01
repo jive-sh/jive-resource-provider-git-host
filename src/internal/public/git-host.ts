@@ -296,6 +296,7 @@ export const gitHost = defineResourceProvider({
           "Read the default branch head commit and download source archives",
           "Read check runs for branches, tags, and commits",
           "Check whether the connected account has write access to repository source",
+          "Read direct submodule paths, repositories, and pinned commits at a commit",
           "Read the conversation comments and reactions of the repository's pull requests",
           "Read an account's role on the repository",
         ],
@@ -366,6 +367,31 @@ export const gitHost = defineResourceProvider({
           ...OPERATION_DEFAULTS,
           args: { repositoryImmutableId: v.string(), ownerImmutableId: v.string() },
           returns: v.object({ writable: v.boolean() }),
+          requires: "read",
+        },
+        /**
+         * Reads every direct git submodule declared in the repository at a single commit: its relative POSIX `path`,
+         * canonical `<owner>/<repo>` `repository`, and 40-character lowercase hex pinned `commit`. When `commit` is
+         * given, the connector reads that exact commit; when omitted, it resolves the default branch head once and
+         * reads the tree and `.gitmodules` at that same commit. Answers `complete` with `submodules: []` when the
+         * commit has no gitlinks, `incomplete` with a `reason` when the tree or `.gitmodules` cannot be resolved
+         * cleanly (for example, a gitlink missing from `.gitmodules`, an off-host or unparseable URL, or a truncated
+         * listing), and `missing` when the repository, default branch, or commit does not exist. Lists only direct
+         * submodules of this repository: nested submodules and each submodule repository are authorized and read
+         * separately, and no credentials or tokens are ever returned.
+         */
+        submodules: {
+          ...OPERATION_DEFAULTS,
+          args: { commit: v.optional(v.string()) },
+          returns: v.union(
+            v.object({
+              status: v.literal("complete"),
+              commit: v.string(),
+              submodules: v.array(v.object({ path: v.string(), repository: v.string(), commit: v.string() })),
+            }),
+            v.object({ status: v.literal("incomplete"), reason: v.string() }),
+            v.object({ status: v.literal("missing") }),
+          ),
           requires: "read",
         },
         /** Dispatches the pinned repository's standard caller and returns GitHub's run ID. */

@@ -86,6 +86,45 @@ export type CheckRun = typeof checkRunSchema.Type;
 const checkRunsAnswer = Schema.Union([Schema.Struct({ status: Schema.Literal("found"), runs: Schema.Array(checkRunSchema) }), missing, refused]);
 export type CheckRunsAnswer = typeof checkRunsAnswer.Type;
 
+const commitShaPattern = /^[0-9a-f]{40}$/;
+const repositoryIdPattern = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})\/(?!\.{1,2}$)[A-Za-z0-9._-]{1,100}$/;
+
+const hasControlCharacter = (value: string): boolean => {
+  for (const character of value) {
+    const code = character.charCodeAt(0);
+    if (code <= 0x1f || code === 0x7f) return true;
+  }
+  return false;
+};
+
+const isSafeRelativePosixPath = (path: string): boolean => {
+  if (path.length === 0 || path.includes("\\") || hasControlCharacter(path)) return false;
+  return path.split("/").every((segment) => segment.length > 0 && segment !== "." && segment !== "..");
+};
+
+const repositorySubmoduleSchema = Schema.Struct({
+  path: Schema.String,
+  repository: Schema.String.check(Schema.isPattern(repositoryIdPattern)),
+  commit: Schema.String.check(Schema.isPattern(commitShaPattern)),
+});
+export type RepositorySubmodule = typeof repositorySubmoduleSchema.Type;
+
+const submodulesAnswer = Schema.Union([
+  Schema.Struct({
+    status: Schema.Literal("complete"),
+    commit: Schema.String.check(Schema.isPattern(commitShaPattern)),
+    submodules: Schema.Array(repositorySubmoduleSchema),
+  }),
+  Schema.Struct({ status: Schema.Literal("incomplete"), reason: Schema.String.check(Schema.isPattern(/\S/)) }),
+  missing,
+  refused,
+]);
+/** What the client's `submodules` answers: direct submodules at one commit, why the list is incomplete, or why not. */
+export type SubmodulesAnswer = typeof submodulesAnswer.Type;
+
+const hasValidSubmodules = (submodules: ReadonlyArray<RepositorySubmodule>): boolean =>
+  submodules.every((submodule) => isSafeRelativePosixPath(submodule.path)) && new Set(submodules.map((submodule) => submodule.path)).size === submodules.length;
+
 /** What a commit takes as a connector gets it: each file's bytes base64-encoded, and every deletion by its path. */
 const commitSourceRequest = Schema.Struct({
   repositoryImmutableId: Schema.String,
@@ -277,6 +316,15 @@ export const gitHostClient = <Failure>(calls: ResourceCalls<Failure>, resource: 
       Effect.gen(() => calls.call({ resource, module, function: operation, args })),
       (raw) => Schema.decodeUnknownEffect(answer)(raw).pipe(Effect.mapError(() => new InvalidGitHostAnswer({ operation }))),
     );
+  const askStrict = <A, I>(operation: string, args: Readonly<Record<string, unknown>>, answer: Schema.Codec<A, I>, validate: (decoded: A) => boolean) =>
+    Effect.flatMap(
+      Effect.gen(() => calls.call({ resource, module, function: operation, args })),
+      (raw) =>
+        Schema.decodeUnknownEffect(answer, { onExcessProperty: "error" })(raw).pipe(
+          Effect.mapError(() => new InvalidGitHostAnswer({ operation })),
+          Effect.flatMap((decoded) => (validate(decoded) ? Effect.succeed(decoded) : Effect.fail(new InvalidGitHostAnswer({ operation })))),
+        ),
+    );
   /** A read's `pin`: given only under a grant pinned to the repository's immutable id. */
   const pinned = (maybePin: Option.Option<RepositoryPin>) => Record.getSomes({ pin: Option.map(maybePin, (pin) => ({ ...pin })) });
 
@@ -299,6 +347,18 @@ export const gitHostClient = <Failure>(calls: ResourceCalls<Failure>, resource: 
     /** Every check run the host lists for `ref` (a branch, tag or whole commit hash), never a partial list. */
     *checkRuns(ref: string, maybePin: Option.Option<RepositoryPin>): Effect.fn.Return<CheckRunsAnswer, Failure | InvalidGitHostAnswer> {
       return yield* ask("checkRuns", { ref, ...pinned(maybePin) }, checkRunsAnswer);
+    },
+    /**
+     * Every direct git submodule declared in the repository at `maybeCommit`, or at a single read of the default branch
+     * head when `maybeCommit` is none.
+     */
+    *submodules(maybeCommit: Option.Option<string>): Effect.fn.Return<SubmodulesAnswer, Failure | InvalidGitHostAnswer> {
+      return yield* askStrict(
+        "submodules",
+        Record.getSomes({ commit: maybeCommit }),
+        submodulesAnswer,
+        (decoded) => decoded.status !== "complete" || hasValidSubmodules(decoded.submodules),
+      );
     },
     /**
      * Appends one commit to `branch` only while its head is still `expectedHead`: `conflict` when anyone wrote since, and
