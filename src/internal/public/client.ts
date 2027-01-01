@@ -251,6 +251,67 @@ const accountPermissionAnswer = Schema.Union([
 /** What the client's `accountPermission` answers: the account's role on the bound repository now, or why not. */
 export type AccountPermissionAnswer = typeof accountPermissionAnswer.Type;
 
+const ciRunSchema = Schema.Struct({ id: Schema.String, url: Schema.String });
+
+const ciArtifactSchema = Schema.Union([
+  pipe(
+    Schema.Struct({
+      status: Schema.Literal("available"),
+      id: Schema.String,
+      name: Schema.String,
+      sizeBytes: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+      /** When the host may delete it, unix ms; none when it sets no date, which is no promise that it keeps it. */
+      maybeExpiresAt: Schema.OptionFromNullOr(Schema.Finite),
+    }),
+    Schema.encodeKeys({ maybeExpiresAt: "expiresAt" }),
+  ),
+  Schema.Struct({ status: Schema.Literal("expired"), id: Schema.String, name: Schema.String }),
+]);
+/** One artifact a CI run kept: `available`, with the bytes a download holds, or `expired`. */
+export type CiArtifact = typeof ciArtifactSchema.Type;
+
+const ciArtifactsAnswer = Schema.Union([
+  Schema.Struct({ status: Schema.Literal("finished"), run: ciRunSchema, artifacts: Schema.Array(ciArtifactSchema) }),
+  Schema.Struct({ status: Schema.Literal("running"), run: ciRunSchema }),
+  Schema.Struct({ status: Schema.Literal("noRun") }),
+  missing,
+  refused,
+]);
+/** What the client's `ciArtifacts` answers: the newest finished run of a pipeline for a commit and what it kept, or why not. */
+export type CiArtifactsAnswer = typeof ciArtifactsAnswer.Type;
+
+const ciArtifactLinkAnswer = Schema.Union([
+  pipe(
+    Schema.Struct({
+      status: Schema.Literal("issued"),
+      url: Schema.String.check(Schema.isPattern(/^https:\/\//)),
+      /** When the address stops working, unix ms; none for one that has no end. */
+      maybeExpiresAt: Schema.OptionFromNullOr(Schema.Finite),
+    }),
+    Schema.encodeKeys({ maybeExpiresAt: "expiresAt" }),
+  ),
+  Schema.Struct({ status: Schema.Literal("expired") }),
+  missing,
+  refused,
+]);
+/** What the client's `ciArtifactLink` answers: a short-lived address of one artifact, or why not. */
+export type CiArtifactLinkAnswer = typeof ciArtifactLinkAnswer.Type;
+
+const commitCount = Schema.Int.check(Schema.isGreaterThan(0));
+
+const compareCommitsAnswer = Schema.Union([
+  Schema.Struct({ status: Schema.Literal("identical") }),
+  Schema.Struct({ status: Schema.Literal("ahead"), aheadBy: commitCount }),
+  Schema.Struct({ status: Schema.Literal("behind"), behindBy: commitCount }),
+  Schema.Struct({ status: Schema.Literal("diverged"), mergeBase: Schema.String, aheadBy: commitCount, behindBy: commitCount }),
+  Schema.Struct({ status: Schema.Literal("unrelated") }),
+  Schema.Struct({ status: Schema.Literal("commitMissing") }),
+  missing,
+  refused,
+]);
+/** What the client's `compareCommits` answers: how `head`'s history relates to `base`'s, or why not. */
+export type CompareCommitsAnswer = typeof compareCommitsAnswer.Type;
+
 /**
  * The arguments `commitSource` sends for `input`, as a connector gets them. A caller that must stay within a limit on a
  * call's size (an organization's cap on a resource call's arguments) measures these, which are exactly what is sent. Pure.
@@ -337,6 +398,30 @@ export const gitHostClient = <Failure>(calls: ResourceCalls<Failure>, resource: 
     /** An account's role on the bound repository, as the host says it is now. */
     *accountPermission(login: string): Effect.fn.Return<AccountPermissionAnswer, Failure | InvalidGitHostAnswer> {
       return yield* ask("accountPermission", { login }, accountPermissionAnswer);
+    },
+    /**
+     * What the newest finished run of `pipeline` (the path of its definition in the repository) kept for `commit` on the
+     * default branch: `finished` with every artifact, however the run ended; `running` while none has finished; `noRun`.
+     */
+    *ciArtifacts(
+      input: { readonly commit: string; readonly pipeline: string },
+      maybePin: Option.Option<RepositoryPin>,
+    ): Effect.fn.Return<CiArtifactsAnswer, Failure | InvalidGitHostAnswer> {
+      return yield* ask("ciArtifacts", { commit: input.commit, pipeline: input.pipeline, ...pinned(maybePin) }, ciArtifactsAnswer);
+    },
+    /**
+     * A short-lived address that downloads the artifact `ciArtifacts` listed as `artifact`, as a zip archive. It needs no
+     * credential, so anyone holding it can download the artifact until it expires: keep it out of logs and persisted outputs.
+     */
+    *ciArtifactLink(artifact: string, maybePin: Option.Option<RepositoryPin>): Effect.fn.Return<CiArtifactLinkAnswer, Failure | InvalidGitHostAnswer> {
+      return yield* ask("ciArtifactLink", { artifact, ...pinned(maybePin) }, ciArtifactLinkAnswer);
+    },
+    /** How the history of the commit `head` relates to that of the commit `base`. */
+    *compareCommits(
+      input: { readonly base: string; readonly head: string },
+      maybePin: Option.Option<RepositoryPin>,
+    ): Effect.fn.Return<CompareCommitsAnswer, Failure | InvalidGitHostAnswer> {
+      return yield* ask("compareCommits", { base: input.base, head: input.head, ...pinned(maybePin) }, compareCommitsAnswer);
     },
   };
 };

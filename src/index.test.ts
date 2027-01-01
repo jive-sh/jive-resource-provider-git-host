@@ -290,7 +290,10 @@ describe("GitHostComponentApi and GitHostPipelineIdentity", () => {
       | "replyToPullRequest"
       | "editPullRequestComment"
       | "reactToPullRequestComment"
-      | "accountPermission";
+      | "accountPermission"
+      | "ciArtifacts"
+      | "ciArtifactLink"
+      | "compareCommits";
     type PullRequestOperation = "files" | "comment" | "merge";
     type OrganizationOperation = "sourceToken" | "revokeToken";
     type FoundPullRequest = Extract<FunctionReturnType<Api["pullRequests"]["get"]>, { status: "found" }>["resource"];
@@ -355,6 +358,65 @@ describe("GitHostComponentApi and GitHostPipelineIdentity", () => {
       },
     };
     expect(identity.issuer).toBe("https://token.actions.githubusercontent.com");
+  });
+});
+
+describe("a repository's CI evidence and commit history", () => {
+  const { ciArtifacts, ciArtifactLink, compareCommits } = gitHost.resourceTypes.repository.operations;
+
+  test("each answers a closed set of outcomes, in words no host owns", () => {
+    expect(ciArtifacts.returns.members.map((member) => member.fields.status.value)).toEqual(["finished", "running", "noRun", "missing"]);
+    expect(ciArtifactLink.returns.members.map((member) => member.fields.status.value)).toEqual(["issued", "expired", "missing"]);
+    expect(compareCommits.returns.members.map((member) => member.fields.status.value)).toEqual([
+      "identical",
+      "ahead",
+      "behind",
+      "diverged",
+      "unrelated",
+      "commitMissing",
+      "missing",
+    ]);
+  });
+
+  test("each takes its own inputs and the optional pin every other repository read takes", () => {
+    expect(Object.keys(ciArtifacts.args)).toEqual(["commit", "pipeline", "pin"]);
+    expect(Object.keys(ciArtifactLink.args)).toEqual(["artifact", "pin"]);
+    expect(Object.keys(compareCommits.args)).toEqual(["base", "head", "pin"]);
+    for (const args of [ciArtifacts.args, ciArtifactLink.args, compareCommits.args]) expect(args.pin).toMatchObject({ kind: "object", isOptional: "optional" });
+  });
+
+  test("a connector implements them with these arguments and answers", () => {
+    type Api = GitHostComponentApi;
+    type Answer<Operation extends "ciArtifacts" | "ciArtifactLink" | "compareCommits" | "archiveLink"> = FunctionReturnType<Api["repositories"][Operation]>;
+    type Finished = Extract<Answer<"ciArtifacts">, { status: "finished" }>;
+    type Artifact = Finished["artifacts"][number];
+    type Available = Extract<Artifact, { status: "available" }>;
+    type IssuedArchive = Extract<Answer<"archiveLink">, { status: "issued" }>;
+
+    expectTypeOf<Pick<FunctionArgs<Api["repositories"]["ciArtifacts"]>, "commit" | "pipeline">>().toEqualTypeOf<{ commit: string; pipeline: string }>();
+    expectTypeOf<Answer<"ciArtifacts">["status"]>().toEqualTypeOf<"finished" | "running" | "noRun" | "missing" | "refused">();
+    expectTypeOf<Finished["run"]>().toEqualTypeOf<{ id: string; url: string }>();
+    expectTypeOf<Extract<Answer<"ciArtifacts">, { status: "running" }>>().toEqualTypeOf<{ status: "running"; run: { id: string; url: string } }>();
+    // An artifact's expiry is null where the host sets no date, as an archive address's is where it has no end.
+    expectTypeOf<Available["expiresAt"]>().toEqualTypeOf<IssuedArchive["expiresAt"]>();
+    expectTypeOf<Omit<Available, "expiresAt">>().toEqualTypeOf<{ status: "available"; id: string; name: string; sizeBytes: number }>();
+    expectTypeOf<Extract<Artifact, { status: "expired" }>>().toEqualTypeOf<{ status: "expired"; id: string; name: string }>();
+
+    expectTypeOf<Pick<FunctionArgs<Api["repositories"]["ciArtifactLink"]>, "artifact">>().toEqualTypeOf<{ artifact: string }>();
+    expectTypeOf<Extract<Answer<"ciArtifactLink">, { status: "issued" }>>().toEqualTypeOf<IssuedArchive>();
+    expectTypeOf<Answer<"ciArtifactLink">["status"]>().toEqualTypeOf<"issued" | "expired" | "missing" | "refused">();
+
+    expectTypeOf<Pick<FunctionArgs<Api["repositories"]["compareCommits"]>, "base" | "head">>().toEqualTypeOf<{ base: string; head: string }>();
+    expectTypeOf<Answer<"compareCommits">>().toEqualTypeOf<
+      | { status: "identical" }
+      | { status: "ahead"; aheadBy: number }
+      | { status: "behind"; behindBy: number }
+      | { status: "diverged"; mergeBase: string; aheadBy: number; behindBy: number }
+      | { status: "unrelated" }
+      | { status: "commitMissing" }
+      | { status: "missing" }
+      | { status: "refused"; reason: string }
+    >();
   });
 });
 
@@ -504,6 +566,8 @@ describe("what a grant on a git host is checked against", () => {
         "Check whether the connected account has write access to repository source",
         "Read the conversation comments and reactions of the repository's pull requests",
         "Read an account's role on the repository",
+        "Read the artifacts a commit's CI pipeline kept, and get short-lived links that download them",
+        "Compare the history of two commits",
       ],
       provision: ["Create repositories with a protected default branch"],
       administer: ["Rename repositories and change their visibility", "Enable default branch protection and signed commits", "Delete repositories"],
@@ -538,6 +602,9 @@ describe("what a grant on a git host is checked against", () => {
     ).toEqual([
       { name: "archiveLink", requires: "read", authorizeOn: "resource", idArguments: [] },
       { name: "checkRuns", requires: "read", authorizeOn: "resource", idArguments: [] },
+      { name: "ciArtifacts", requires: "read", authorizeOn: "resource", idArguments: [] },
+      { name: "ciArtifactLink", requires: "read", authorizeOn: "resource", idArguments: [] },
+      { name: "compareCommits", requires: "read", authorizeOn: "resource", idArguments: [] },
       { name: "defaultBranchHead", requires: "read", authorizeOn: "resource", idArguments: [] },
       { name: "sourceWriteAccess", requires: "read", authorizeOn: "resource", idArguments: [] },
       { name: "dispatchLockPreparation", requires: "write-source", authorizeOn: "resource", idArguments: [] },
