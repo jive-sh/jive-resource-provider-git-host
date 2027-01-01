@@ -183,6 +183,74 @@ const mergePullRequestAnswer = Schema.Union([
 ]);
 export type MergePullRequestAnswer = typeof mergePullRequestAnswer.Type;
 
+const commentReaction = Schema.Literals(["+1", "-1", "laugh", "confused", "heart", "hooray", "rocket", "eyes"]);
+/** A reaction on a pull request comment, by the word the host's API uses for it. */
+export type CommentReaction = typeof commentReaction.Type;
+
+const pullRequestCommentSchema = pipe(
+  Schema.Struct({
+    id: Schema.String,
+    /** The login that wrote it; none for an account the host no longer has. */
+    maybeAuthor: Schema.OptionFromNullOr(Schema.String),
+    body: Schema.String,
+    createdAt: Schema.Finite,
+    updatedAt: Schema.Finite,
+    url: Schema.String,
+    byConnection: Schema.Boolean,
+    /** The key the connection posted it under; none for any other comment. */
+    maybeKey: Schema.OptionFromNullOr(Schema.String),
+    reactions: Schema.Array(
+      pipe(Schema.Struct({ reaction: commentReaction, maybeBy: Schema.OptionFromNullOr(Schema.String) }), Schema.encodeKeys({ maybeBy: "by" })),
+    ),
+  }),
+  Schema.encodeKeys({ maybeAuthor: "author", maybeKey: "key" }),
+);
+/** One conversation comment on a pull request, as the client reads it. */
+export type PullRequestComment = typeof pullRequestCommentSchema.Type;
+
+const pullRequestConversationAnswer = Schema.Union([
+  Schema.Struct({
+    status: Schema.Literal("found"),
+    pullRequest: pipe(
+      Schema.Struct({
+        number: Schema.Int.check(Schema.isGreaterThan(0)),
+        title: Schema.String,
+        maybeBody: Schema.OptionFromNullOr(Schema.String),
+        state: Schema.Literals(["open", "closed", "merged"]),
+        url: Schema.String,
+      }),
+      Schema.encodeKeys({ maybeBody: "body" }),
+    ),
+    account: Schema.Struct({ login: Schema.String }),
+    comments: Schema.Array(pullRequestCommentSchema),
+  }),
+  missing,
+  refused,
+]);
+/** What the client's `pullRequestConversation` answers: a pull request of the bound repository and its comments, or why not. */
+export type PullRequestConversationAnswer = typeof pullRequestConversationAnswer.Type;
+
+const replyToPullRequestAnswer = Schema.Union([
+  Schema.Struct({ status: Schema.Literals(["posted", "alreadyPosted"]), comment: Schema.String, url: Schema.String }),
+  missing,
+  refused,
+]);
+export type ReplyToPullRequestAnswer = typeof replyToPullRequestAnswer.Type;
+
+const editPullRequestCommentAnswer = Schema.Union([Schema.Struct({ status: Schema.Literals(["edited", "notOwn"]) }), missing, refused]);
+export type EditPullRequestCommentAnswer = typeof editPullRequestCommentAnswer.Type;
+
+const reactToPullRequestCommentAnswer = Schema.Union([Schema.Struct({ status: Schema.Literal("reacted") }), missing, refused]);
+export type ReactToPullRequestCommentAnswer = typeof reactToPullRequestCommentAnswer.Type;
+
+const accountPermissionAnswer = Schema.Union([
+  Schema.Struct({ status: Schema.Literal("found"), role: Schema.Literals(["administer", "write", "read", "none"]) }),
+  missing,
+  refused,
+]);
+/** What the client's `accountPermission` answers: the account's role on the bound repository now, or why not. */
+export type AccountPermissionAnswer = typeof accountPermissionAnswer.Type;
+
 /**
  * The arguments `commitSource` sends for `input`, as a connector gets them. A caller that must stay within a limit on a
  * call's size (an organization's cap on a resource call's arguments) measures these, which are exactly what is sent. Pure.
@@ -238,6 +306,37 @@ export const gitHostClient = <Failure>(calls: ResourceCalls<Failure>, resource: 
      */
     *commitSource(input: CommitSourceInput): Effect.fn.Return<CommitSourceAnswer, Failure | InvalidGitHostAnswer> {
       return yield* ask("commitSource", commitSourceArguments(input), commitSourceAnswer);
+    },
+    /** One of the bound repository's pull requests by its number, with every conversation comment and who reacted how. */
+    *pullRequestConversation(number: number): Effect.fn.Return<PullRequestConversationAnswer, Failure | InvalidGitHostAnswer> {
+      return yield* ask("pullRequestConversation", { number }, pullRequestConversationAnswer);
+    },
+    /** Posts `body` on the pull request once per `key`: again with the same key posts nothing and answers the first, `alreadyPosted`. */
+    *replyToPullRequest(input: {
+      readonly number: number;
+      readonly key: string;
+      readonly body: string;
+    }): Effect.fn.Return<ReplyToPullRequestAnswer, Failure | InvalidGitHostAnswer> {
+      return yield* ask("replyToPullRequest", { number: input.number, key: input.key, body: input.body }, replyToPullRequestAnswer);
+    },
+    /** Replaces the text of a comment the connection posted; any other comment is `notOwn`, and stays as it is. */
+    *editPullRequestComment(input: {
+      readonly comment: string;
+      readonly body: string;
+    }): Effect.fn.Return<EditPullRequestCommentAnswer, Failure | InvalidGitHostAnswer> {
+      return yield* ask("editPullRequestComment", { comment: input.comment, body: input.body }, editPullRequestCommentAnswer);
+    },
+    /** Puts the connection's reaction on a pull request comment, or takes it off. */
+    *reactToPullRequestComment(input: {
+      readonly comment: string;
+      readonly reaction: CommentReaction;
+      readonly on: boolean;
+    }): Effect.fn.Return<ReactToPullRequestCommentAnswer, Failure | InvalidGitHostAnswer> {
+      return yield* ask("reactToPullRequestComment", { comment: input.comment, reaction: input.reaction, on: input.on }, reactToPullRequestCommentAnswer);
+    },
+    /** An account's role on the bound repository, as the host says it is now. */
+    *accountPermission(login: string): Effect.fn.Return<AccountPermissionAnswer, Failure | InvalidGitHostAnswer> {
+      return yield* ask("accountPermission", { login }, accountPermissionAnswer);
     },
   };
 };
