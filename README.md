@@ -17,7 +17,7 @@ Signing in, the gate that checks every call, and `defineConnector` belong to
 | Type | Label | Module | Is | Permissions |
 | --- | --- | --- | --- | --- |
 | `organization` | Organizations | `organizations` | An organization on the host that owns repositories | `read` (get, list), `administer` (create, update, remove), `write-source` (`sourceToken`, `revokeToken`) |
-| `repository` | Repositories | `repositories` | A git repository, created with its default branch protected | `read` (get, list, `archiveLink`, `checkRuns`, `defaultBranchHead`, `sourceWriteAccess`, `pullRequestConversation`, `accountPermission`), `provision` (create), `administer` (update, remove), `write-source` (`dispatchLockPreparation`, `commitSource`), `comment` (`replyToPullRequest`, `editPullRequestComment`, `reactToPullRequestComment`) |
+| `repository` | Repositories | `repositories` | A git repository, created with its default branch protected | `read` (get, list, `archiveLink`, `checkRuns`, `defaultBranchHead`, `sourceWriteAccess`, `pullRequestConversation`, `accountPermission`), `provision` (create, `prepareInitialRepository`, `completeInitialCommit`), `administer` (update, remove), `write-source` (`dispatchLockPreparation`, `commitSource`), `comment` (`replyToPullRequest`, `editPullRequestComment`, `reactToPullRequestComment`) |
 | `pullRequest` | Pull requests | `pullRequests` | A proposal to merge one branch of a repository into another | `read` (get, list, `files`), `write-source` (create, update, remove), `comment` (`comment`), `merge` (`merge`) |
 
 An organization's id is its name. A repository's id is `<organization>/<name>`. The first part identifies the owner.
@@ -53,6 +53,35 @@ disable it through `update`.
 
 On read, `resource.requireSignedCommits` reports whether the host requires verified signatures. Older connectors
 may omit the field. In that case the policy is unknown, and `gitHostClient(resources, name).get()` also omits it.
+
+### Protected initial commits
+
+Existing `repositories.create` stays unchanged for all callers. When a caller must sign the root commit itself (for
+example, with an organization's SSH signing key instead of a host-generated initial commit), `repository` exposes two
+`provision`-scoped operations (`authorizeOn: "createdIn"`, `requires: "provision"`, 0.13.0) without broadening grants:
+
+1. `repositories.prepareInitialRepository({ id, visibility, defaultBranch, requireSignedCommits, expectedRepositoryImmutableId, expectedOwnerImmutableId, expectedCommit })`:
+   - Creates an empty repository with pre-armed default-branch protection and commit-signing rulesets and returns
+     `{ status: "awaitingInitialCommit", repository }` (`initialRepository`), distinguishing the requested
+     `defaultBranch` from the host's `initialDefaultBranch` reported on the empty repository.
+   - Fails closed when `<org>/<name>` already exists and paired `(expectedRepositoryImmutableId, expectedOwnerImmutableId)`
+     are omitted or disagree: the repository is refused without modification.
+   - On retry with both expected immutable IDs (and `expectedCommit` once pushed), returns
+     `{ status: "ready", resource, commit }` (`readyInitialRepository`) with the verified root commit SHA,
+     `{ status: "incompleteProtection", repository, protected, requireSignedCommits, reason }`
+     (`incompleteInitialProtection`, returning immutable IDs so retries stay pinned), or
+     `{ status: "inProgress", retryAfterSeconds }` during a concurrent creation race.
+2. `repositories.completeInitialCommit({ id, repositoryImmutableId, ownerImmutableId, visibility, defaultBranch, commit, requireSignedCommits })`:
+   - After the caller pushes signed root commit `commit` to `defaultBranch`, verifies `repositoryImmutableId`,
+     `ownerImmutableId`, `visibility`, single-branch root commit (with a verified signature unless
+     `requireSignedCommits` is `false`), updates the host's default branch if it differed from `initialDefaultBranch`,
+     and confirms both branch protection and commit signing on read-back.
+   - Returns `{ status: "ready", resource, commit }`, `{ status: "incompleteProtection", ... }`, `{ status: "missing" }`,
+     or `{ status: "refused", reason }`.
+
+The shared Convex validators and TypeScript types `initialRepository` (`InitialRepository`),
+`incompleteInitialProtection` (`IncompleteInitialProtection`), and `readyInitialRepository` (`ReadyInitialRepository`)
+are exported from the package root.
 
 ### Repository events
 

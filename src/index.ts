@@ -1,16 +1,22 @@
 /** The public surface of this resource provider: the git-host provider, and the contract its connectors implement. */
 export {
   gitHost,
+  incompleteInitialProtection,
+  initialRepository,
   pullRequestCommentEventPayload,
   pullRequestCommentReactionEventPayload,
   pullRequestEventPayload,
   pushEventPayload,
+  readyInitialRepository,
   type GitHostComponentApi,
   type GitHostPipelineIdentity,
+  type IncompleteInitialProtection,
+  type InitialRepository,
   type PullRequestCommentEventPayload,
   type PullRequestCommentReactionEventPayload,
   type PullRequestEventPayload,
   type PushEventPayload,
+  type ReadyInitialRepository,
 } from "./internal/public/git-host";
 export {
   commitSourceArguments,
