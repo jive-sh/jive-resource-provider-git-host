@@ -410,11 +410,15 @@ export const gitHostClient = <Failure>(calls: ResourceCalls<Failure>, resource: 
       return yield* ask("ciArtifacts", { commit: input.commit, pipeline: input.pipeline, ...pinned(maybePin) }, ciArtifactsAnswer);
     },
     /**
-     * A short-lived address that downloads the artifact `ciArtifacts` listed as `artifact`, as a zip archive. It needs no
-     * credential, so anyone holding it can download the artifact until it expires: keep it out of logs and persisted outputs.
+     * A short-lived address that downloads the artifact `ciArtifacts` listed as `artifact` under the run `run`, as a zip
+     * archive; `missing` for an artifact of another run. It needs no credential, so anyone holding it can download the
+     * artifact until it expires: keep it out of logs and persisted outputs.
      */
-    *ciArtifactLink(artifact: string, maybePin: Option.Option<RepositoryPin>): Effect.fn.Return<CiArtifactLinkAnswer, Failure | InvalidGitHostAnswer> {
-      return yield* ask("ciArtifactLink", { artifact, ...pinned(maybePin) }, ciArtifactLinkAnswer);
+    *ciArtifactLink(
+      input: { readonly run: string; readonly artifact: string },
+      maybePin: Option.Option<RepositoryPin>,
+    ): Effect.fn.Return<CiArtifactLinkAnswer, Failure | InvalidGitHostAnswer> {
+      return yield* ask("ciArtifactLink", { run: input.run, artifact: input.artifact, ...pinned(maybePin) }, ciArtifactLinkAnswer);
     },
     /** How the history of the commit `head` relates to that of the commit `base`. */
     *compareCommits(

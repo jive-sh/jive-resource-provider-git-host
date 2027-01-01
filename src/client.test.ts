@@ -477,16 +477,22 @@ const ciArtifactLinkOutcomes = [
     decoded: { status: "issued", url: "https://downloads.ci.example.com/artifacts/901.zip", maybeExpiresAt: Option.none() },
   },
   { name: "an artifact the host no longer holds", json: '{"status":"expired"}', decoded: { status: "expired" } },
-  { name: "a missing artifact or repository", json: '{"status":"missing"}', decoded: { status: "missing" } },
+  { name: "an artifact the run or the repository doesn't have, or a missing repository", json: '{"status":"missing"}', decoded: { status: "missing" } },
 ] satisfies ReadonlyArray<{ name: string; json: string; decoded: CiArtifactLinkAnswer }>;
 
 test.each(ciArtifactLinkOutcomes)("asks for an artifact's download address: $name", async ({ json, decoded }) => {
   const answer = parseAnswer(json);
   expect(accepts(answerOf("ciArtifactLink"), answer)).toBe(true);
-  const unpinned = answering(Option.some({ resource: "skills", module: "repositories", function: "ciArtifactLink", args: { artifact: "901" } }), answer);
-  expect(await run(() => unpinned.ciArtifactLink("901", Option.none()))).toEqual(Result.succeed(decoded));
-  const pinned = answering(Option.some({ resource: "skills", module: "repositories", function: "ciArtifactLink", args: { artifact: "901", pin } }), answer);
-  expect(await run(() => pinned.ciArtifactLink("901", Option.some(pin)))).toEqual(Result.succeed(decoded));
+  const unpinned = answering(
+    Option.some({ resource: "skills", module: "repositories", function: "ciArtifactLink", args: { run: ciRun.id, artifact: "901" } }),
+    answer,
+  );
+  expect(await run(() => unpinned.ciArtifactLink({ run: ciRun.id, artifact: "901" }, Option.none()))).toEqual(Result.succeed(decoded));
+  const pinned = answering(
+    Option.some({ resource: "skills", module: "repositories", function: "ciArtifactLink", args: { run: ciRun.id, artifact: "901", pin } }),
+    answer,
+  );
+  expect(await run(() => pinned.ciArtifactLink({ run: ciRun.id, artifact: "901" }, Option.some(pin)))).toEqual(Result.succeed(decoded));
 });
 
 const compareCommitsOutcomes = [
@@ -515,7 +521,7 @@ test("answers a refusal of each CI and history read as the connector gave it", a
   expect(accepts(refusedAnswer, refusal)).toBe(true);
   const client = answering(Option.none(), refusal);
   expect(await run(() => client.ciArtifacts({ commit: head, pipeline }, Option.none()))).toEqual(Result.succeed(refusal));
-  expect(await run(() => client.ciArtifactLink("901", Option.none()))).toEqual(Result.succeed(refusal));
+  expect(await run(() => client.ciArtifactLink({ run: ciRun.id, artifact: "901" }, Option.none()))).toEqual(Result.succeed(refusal));
   expect(await run(() => client.compareCommits({ base: mergeBase, head }, Option.none()))).toEqual(Result.succeed(refusal));
 });
 
@@ -538,7 +544,7 @@ test.each([
   const client = answering(Option.none(), answer);
   const calls: Readonly<Record<string, () => Effect.Effect<Result.Result<unknown, unknown>>>> = {
     ciArtifacts: () => Effect.result(Effect.gen(() => client.ciArtifacts({ commit: head, pipeline }, Option.none()))),
-    ciArtifactLink: () => Effect.result(Effect.gen(() => client.ciArtifactLink("901", Option.none()))),
+    ciArtifactLink: () => Effect.result(Effect.gen(() => client.ciArtifactLink({ run: ciRun.id, artifact: "901" }, Option.none()))),
     compareCommits: () => Effect.result(Effect.gen(() => client.compareCommits({ base: mergeBase, head }, Option.none()))),
   };
   const result = await Effect.runPromise(Option.getOrThrow(Option.fromUndefinedOr(calls[operation]))());

@@ -291,12 +291,13 @@ Each takes the optional `pin` of `checkRuns`.
   longer holds it, `{ status: "expired", id, name }`. `sizeBytes` is what a download of it holds. `expiresAt` is when the
   host may delete it, unix ms, or null when it sets no date, which is no promise that it keeps it: a host may keep an
   artifact past its date, or delete one before. No host promises a hash of an artifact, so none is answered.
-- `ciArtifactLink({ id, artifact })` answers `{ status: "issued", url, expiresAt }`: an address that downloads the
-  artifact `ciArtifacts` listed under that `id`, as a zip archive of its files. It needs no credential, so a worker
-  streams the download from it directly; an artifact can be far larger than a Convex action holds (a docs site's build
-  output is 82 MB). It may work for as little as a minute, so ask for it right before the download. It answers
-  `{ status: "expired" }` when the host no longer holds the artifact, and `{ status: "missing" }` when the repository has
-  no such artifact.
+- `ciArtifactLink({ id, run, artifact })` answers `{ status: "issued", url, expiresAt }`: an address that downloads the
+  artifact `ciArtifacts` listed under that `id`, as a zip archive of its files. `run` is the `run.id` it was listed with.
+  The address needs no credential, so a worker streams the download from it directly; an artifact can be far larger than
+  a Convex action holds (a docs site's build output is 82 MB). It may work for as little as a minute, so ask for it right
+  before the download. It answers `{ status: "expired" }` when the host no longer holds the artifact, and
+  `{ status: "missing" }` when the repository has no such artifact or another run made it. A run started again keeps its
+  id, so the artifact itself has to say which attempt made it where that matters.
 - `compareCommits({ id, base, head })` says how `head`'s history relates to `base`'s, two whole commit ids:
   - `{ status: "identical" }`;
   - `{ status: "ahead", aheadBy }` when `head` descends from `base`, by that many commits;
@@ -312,7 +313,7 @@ Each takes the optional `pin` of `checkRuns`.
 const found = yield* repository.ciArtifacts({ commit: head.headCommit, pipeline: ".ci/pipeline.yml" }, Option.none());
 if (found.status === "finished") {
   // [{ status: "available", id: "901", name: "build-output", sizeBytes: 82000000, maybeExpiresAt: Option.some(…) }, …]
-  const link = yield* repository.ciArtifactLink("901", Option.none());
+  const link = yield* repository.ciArtifactLink({ run: found.run.id, artifact: "901" }, Option.none());
   // { status: "issued", url: "https://…", maybeExpiresAt: Option.some(…) }: hand the url to a worker, never to a log
 }
 const history = yield* repository.compareCommits({ base: verifiedThrough, head: head.headCommit }, Option.none());
@@ -348,7 +349,7 @@ const head = yield* repository.defaultBranchHead(Option.none());
 | `checkRuns(ref, maybePin)` | `found` with every check run for `ref`, or `missing` |
 | `commitSource({ pin, branch, expectedHead, title, files, deletions })` | `committed` with the new `commit`, `conflict`, or `missing` |
 | `ciArtifacts({ commit, pipeline }, maybePin)` | `finished` with `run` and every artifact (`maybeExpiresAt` on one `available`), `running` with `run`, `noRun`, or `missing` |
-| `ciArtifactLink(artifact, maybePin)` | `issued` with the zip's `url` and `maybeExpiresAt`, `expired`, or `missing` |
+| `ciArtifactLink({ run, artifact }, maybePin)` | `issued` with the zip's `url` and `maybeExpiresAt`, `expired`, or `missing` |
 | `compareCommits({ base, head }, maybePin)` | `identical`, `ahead` with `aheadBy`, `behind` with `behindBy`, `diverged` with `mergeBase` and both counts, `unrelated`, `commitMissing`, or `missing` |
 
 `gitHostOrganizationClient(resources, name)` wraps a bound `organization` resource with `sourceToken()` and
@@ -384,7 +385,8 @@ differ from it.
 
 `ciArtifacts` and `ciArtifactLink` read the host's CI, which some hosts gate behind a permission of their own beside the
 repository's contents. A connector whose sign-in lacks it answers `refused`, saying which permission the account must
-grant, rather than `noRun`.
+grant, rather than `noRun`. For `ciArtifactLink` it reads the artifact's record first and checks the run it belongs to,
+and only then asks the host for an address.
 
 ## Developing
 
