@@ -83,6 +83,72 @@ export const pushEventPayload = v.object({
 /** The inferred value type of {@link pushEventPayload}. */
 export type PushEventPayload = Infer<typeof pushEventPayload>;
 
+/** The reactions every git host supports on a comment, by the words the host's API uses for them. */
+const commentReaction = v.union(
+  v.literal("+1"),
+  v.literal("-1"),
+  v.literal("laugh"),
+  v.literal("confused"),
+  v.literal("heart"),
+  v.literal("hooray"),
+  v.literal("rocket"),
+  v.literal("eyes"),
+);
+
+/**
+ * Payload emitted when a conversation comment was posted on a pull request: which pull request and comment, the login
+ * that wrote it, and where a person sees it. Its words are read with `pullRequestConversation`, so the event carries
+ * none. A connector gives each such event the id `pull_request.comment.created:<commentId>`, so the same comment reported
+ * twice is one event.
+ */
+export const pullRequestCommentEventPayload = v.object({
+  repository: v.string(),
+  prNumber: v.number(),
+  commentId: v.string(),
+  author: v.string(),
+  url: v.string(),
+});
+
+/** The inferred value type of {@link pullRequestCommentEventPayload}. */
+export type PullRequestCommentEventPayload = Infer<typeof pullRequestCommentEventPayload>;
+
+/**
+ * Payload emitted when an account reacted to a comment the connection posted on a pull request. A host that sends no
+ * webhook for reactions, as GitHub doesn't, emits it from `events.poll`, for the connection's own comments of the last
+ * 14 days that carry a reply key. A connector gives each such event the id
+ * `pull_request.comment.reacted:<commentId>:<the host's id of the reaction>`.
+ */
+export const pullRequestCommentReactionEventPayload = v.object({
+  repository: v.string(),
+  prNumber: v.number(),
+  commentId: v.string(),
+  reaction: commentReaction,
+  by: v.string(),
+});
+
+/** The inferred value type of {@link pullRequestCommentReactionEventPayload}. */
+export type PullRequestCommentReactionEventPayload = Infer<typeof pullRequestCommentReactionEventPayload>;
+
+/** An account's role on a repository, in words every git host has: it may administer it, push to it, only read it, or none. */
+const repositoryRole = v.union(v.literal("administer"), v.literal("write"), v.literal("read"), v.literal("none"));
+
+/** One conversation comment on a pull request, as `pullRequestConversation` reads it. */
+const pullRequestComment = v.object({
+  id: v.string(),
+  /** The login that wrote it, or null for an account the host no longer has. */
+  author: v.union(v.string(), v.null()),
+  /** Its text, without the reply key's marker. */
+  body: v.string(),
+  createdAt: v.number(),
+  updatedAt: v.number(),
+  url: v.string(),
+  /** Whether the connection's own account posted it. */
+  byConnection: v.boolean(),
+  /** The key `replyToPullRequest` posted it under, read only from a comment the connection posted; null otherwise. */
+  key: v.union(v.string(), v.null()),
+  reactions: v.array(v.object({ reaction: commentReaction, by: v.union(v.string(), v.null()) })),
+});
+
 /** Trusted pipeline issuer metadata supplied by the installed connector. Claim names describe the signed token. */
 export interface GitHostPipelineIdentity {
   readonly issuer: string;
@@ -223,17 +289,24 @@ export const gitHost = defineResourceProvider({
           onNone: () => "unchanged",
           onSome: (name) => repositoryId.fromParts({ organization: parts.organization, name }),
         }),
-      permissions: ["read", "provision", "administer", "write-source"],
+      permissions: ["read", "provision", "administer", "write-source", "comment"],
       permissionCapabilities: {
         read: [
           "Read repository details and list repositories",
           "Read the default branch head commit and download source archives",
           "Read check runs for branches, tags, and commits",
           "Check whether the connected account has write access to repository source",
+          "Read the conversation comments and reactions of the repository's pull requests",
+          "Read an account's role on the repository",
         ],
         provision: ["Create repositories with a protected default branch"],
         administer: ["Rename repositories and change their visibility", "Enable default branch protection and signed commits", "Delete repositories"],
         "write-source": ["Commit file additions, updates, and deletions to a branch", "Dispatch lock-preparation workflow runs"],
+        comment: [
+          "Post conversation comments on the repository's pull requests, once per key",
+          "Edit comments the connected account posted",
+          "Add and remove the connected account's reactions on pull request comments",
+        ],
       },
       // A source write names the repository's immutable ids, and reads name them only where asked, so only it is pinned.
       pinnedPermissions: ["write-source"],
@@ -337,6 +410,73 @@ export const gitHost = defineResourceProvider({
           ),
           requires: "write-source",
         },
+        /**
+         * The conversation of one of the repository's pull requests: the pull request, the connection's own login, and
+         * every conversation comment, oldest first, each with who reacted how. Comments on lines of the diff are review
+         * threads of their own and are not in it. A pull request with more than 4,000 comments is refused rather than
+         * answered in part.
+         */
+        pullRequestConversation: {
+          ...OPERATION_DEFAULTS,
+          args: { number: v.number() },
+          returns: v.union(
+            v.object({
+              status: v.literal("found"),
+              pullRequest: v.object({
+                number: v.number(),
+                title: v.string(),
+                body: v.union(v.string(), v.null()),
+                state: v.union(v.literal("open"), v.literal("closed"), v.literal("merged")),
+                url: v.string(),
+              }),
+              /** The account the connection acts as, whose comments and reactions are the connection's. */
+              account: v.object({ login: v.string() }),
+              comments: v.array(pullRequestComment),
+            }),
+            v.object({ status: v.literal("missing") }),
+          ),
+          requires: "read",
+        },
+        /**
+         * Posts a conversation comment on one of the repository's pull requests once per `key`: when the connection
+         * already posted a comment there under `key`, it posts nothing and answers that one, `alreadyPosted`. The key is
+         * kept in the comment itself, as a marker its readers don't see, since a connector keeps nothing; only the
+         * connection's own comments are read for it.
+         */
+        replyToPullRequest: {
+          ...OPERATION_DEFAULTS,
+          args: { number: v.number(), key: v.string(), body: v.string() },
+          returns: v.union(
+            v.object({ status: v.literal("posted"), comment: v.string(), url: v.string() }),
+            v.object({ status: v.literal("alreadyPosted"), comment: v.string(), url: v.string() }),
+            v.object({ status: v.literal("missing") }),
+          ),
+          requires: "comment",
+        },
+        /** Replaces the text of a comment the connection posted, keeping its key. Any other comment is `notOwn`, unchanged. */
+        editPullRequestComment: {
+          ...OPERATION_DEFAULTS,
+          args: { comment: v.string(), body: v.string() },
+          returns: v.union(v.object({ status: v.literal("edited") }), v.object({ status: v.literal("notOwn") }), v.object({ status: v.literal("missing") })),
+          requires: "comment",
+        },
+        /** Puts the connection's own reaction on a pull request comment, or takes it off; doing either twice changes nothing. */
+        reactToPullRequestComment: {
+          ...OPERATION_DEFAULTS,
+          args: { comment: v.string(), reaction: commentReaction, on: v.boolean() },
+          returns: v.union(v.object({ status: v.literal("reacted") }), v.object({ status: v.literal("missing") })),
+          requires: "comment",
+        },
+        /**
+         * An account's role on the repository, as the host says it is now: `administer`, `write` (it may push), `read`, or
+         * `none` for an account with no access or none the host knows.
+         */
+        accountPermission: {
+          ...OPERATION_DEFAULTS,
+          args: { login: v.string() },
+          returns: v.union(v.object({ status: v.literal("found"), role: repositoryRole }), v.object({ status: v.literal("missing") })),
+          requires: "read",
+        },
       },
       events: {
         "pull_request.opened": {
@@ -350,6 +490,14 @@ export const gitHost = defineResourceProvider({
         push: {
           description: "A branch of a repository moved: commits were pushed to it, or it was forced, made or deleted.",
           payload: pushEventPayload,
+        },
+        "pull_request.comment.created": {
+          description: "A conversation comment was posted on a pull request.",
+          payload: pullRequestCommentEventPayload,
+        },
+        "pull_request.comment.reacted": {
+          description: "An account reacted to a comment the connection posted on a pull request.",
+          payload: pullRequestCommentReactionEventPayload,
         },
       },
     }),

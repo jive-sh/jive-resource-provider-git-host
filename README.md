@@ -17,7 +17,7 @@ Signing in, the gate that checks every call, and `defineConnector` belong to
 | Type | Label | Module | Is | Permissions |
 | --- | --- | --- | --- | --- |
 | `organization` | Organizations | `organizations` | An organization on the host that owns repositories | `read` (get, list), `administer` (create, update, remove), `write-source` (`sourceToken`, `revokeToken`) |
-| `repository` | Repositories | `repositories` | A git repository, created with its default branch protected | `read` (get, list, `archiveLink`, `checkRuns`, `defaultBranchHead`, `sourceWriteAccess`), `provision` (create), `administer` (update, remove), `write-source` (`dispatchLockPreparation`, `commitSource`) |
+| `repository` | Repositories | `repositories` | A git repository, created with its default branch protected | `read` (get, list, `archiveLink`, `checkRuns`, `defaultBranchHead`, `sourceWriteAccess`, `pullRequestConversation`, `accountPermission`), `provision` (create), `administer` (update, remove), `write-source` (`dispatchLockPreparation`, `commitSource`), `comment` (`replyToPullRequest`, `editPullRequestComment`, `reactToPullRequestComment`) |
 | `pullRequest` | Pull requests | `pullRequests` | A proposal to merge one branch of a repository into another | `read` (get, list, `files`), `write-source` (create, update, remove), `comment` (`comment`), `merge` (`merge`) |
 
 An organization's id is its name. A repository's id is `<organization>/<name>`. The first part identifies the owner.
@@ -56,7 +56,7 @@ may omit the field. In that case the policy is unknown, and `gitHostClient(resou
 
 ### Repository events
 
-The `repository` resource type declares three typed events:
+The `repository` resource type declares these typed events, and the two of [Pull request conversations](#pull-request-conversations):
 
 - `pull_request.opened`: A pull request was opened against a repository.
 - `pull_request.synchronize`: A pull request branch was updated with new commits.
@@ -147,6 +147,50 @@ const opened = await ctx.runAction(components.github.pullRequests.create, {
 // { status: "ready", resource: { id: "acme/site/12", number: 12, state: "open", headCommit: "f085c97…", url: "https://…", … } }
 // { status: "refused", reason: "repository:1234 has no grant of \"write-source\" on the pullRequest \"acme/site\"" }
 ```
+
+### Pull request conversations
+
+A workflow that answers comments on every pull request of a repository declares the repository, since a binding names
+one resource and a pull request binding would reach only that pull request. It needs `read`, and `comment` to post:
+
+```ts
+const resources = { repository: { provider: "git-host", type: "repository", permissions: ["read", "comment"] } };
+```
+
+- `pullRequestConversation({ number })` answers `{ status: "found", pullRequest, account, comments }`: the pull request's
+  `number`, `title`, `body`, `state` and `url`; `account.login`, the account the connection acts as; and every
+  conversation comment, oldest first, each with its `id`, `author` (a login, or null for an account the host no longer
+  has), `body`, `createdAt`, `updatedAt`, `url`, `byConnection` (the connection's own account posted it), `key` (the key it
+  was posted under, read only from the connection's own comments, null otherwise) and `reactions` (`{ reaction, by }`).
+  Comments on lines of the diff are review threads and are not in it. More than 4,000 comments are refused, never answered
+  in part. It needs `read`.
+- `replyToPullRequest({ number, key, body })` posts once per `key`: when the connection already posted a comment on that
+  pull request under `key`, it posts nothing and answers that comment, `alreadyPosted`; otherwise `posted`. A connector
+  keeps nothing, so the key is written into the comment as a marker its readers don't see, and only comments the
+  connection posted are read for it. It needs `comment`.
+- `editPullRequestComment({ comment, body })` replaces the text of a comment the connection posted, keeping its key, and
+  answers `edited`; any other comment is `notOwn` and stays as it is. It needs `comment`.
+- `reactToPullRequestComment({ comment, reaction, on })` puts the connection's reaction on a comment, or takes it off;
+  either twice changes nothing. `reaction` is one of the eight every git host has: `+1`, `-1`, `laugh`, `confused`,
+  `heart`, `hooray`, `rocket`, `eyes`. It needs `comment`.
+- `accountPermission({ login })` answers the account's role on the repository as the host says it is now: `administer`,
+  `write` (it may push), `read`, or `none`. It needs `read`.
+
+`comment` on a repository is separate from `write-source`: a step that answers comments can't push.
+
+Two events say that something was said:
+
+- `pull_request.comment.created`, `{ repository, prNumber, commentId, author, url }`, when a conversation comment is posted.
+  A connector emits it from the host's webhook, with the event id `pull_request.comment.created:<commentId>`, so the same
+  comment delivered twice is one event.
+- `pull_request.comment.reacted`, `{ repository, prNumber, commentId, reaction, by }`, when an account reacts to a comment
+  the connection posted with a key. A host that sends no webhook for reactions, as GitHub doesn't, emits it from
+  `events.poll`, for such comments of the last 14 days, with the event id
+  `pull_request.comment.reacted:<commentId>:<the host's id of the reaction>`.
+
+`gitHostClient(resources, name)` has `pullRequestConversation(number)`, `replyToPullRequest({ number, key, body })`,
+`editPullRequestComment({ comment, body })`, `reactToPullRequestComment({ comment, reaction, on })` and
+`accountPermission(login)`. It reads each null as `Option.none()` (`maybeBody`, `maybeAuthor`, `maybeKey`, `maybeBy`).
 
 ### Check runs
 

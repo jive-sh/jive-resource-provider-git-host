@@ -298,3 +298,88 @@ test("gives a token back by sending it as accessToken, and answers revoked or th
   const refused = { status: "refused", reason: "that is the connection's own credential" } as const;
   expect(await run(() => answeringOrganization(Option.none(), refused).revokeToken(Redacted.make(sourceToken)))).toEqual(Result.succeed(refused));
 });
+
+test("reads a pull request's conversation with who reacted how, and decodes every null as none", async () => {
+  const conversation = parseAnswer(
+    `{"status":"found","pullRequest":{"number":12,"title":"Fix links","body":null,"state":"open","url":"https://github.com/acme/skills/pull/12"},"account":{"login":"jive-acme"},"comments":[{"id":"901","author":"ana","body":"@clanker why?","createdAt":1,"updatedAt":1,"url":"https://github.com/acme/skills/pull/12#issuecomment-901","byConnection":false,"key":null,"reactions":[{"reaction":"eyes","by":"jive-acme"}]},{"id":"902","author":null,"body":"gone","createdAt":2,"updatedAt":3,"url":"https://github.com/acme/skills/pull/12#issuecomment-902","byConnection":false,"key":null,"reactions":[{"reaction":"+1","by":null}]}]}`,
+  );
+  const client = answering(
+    Option.some({ resource: "skills", module: "repositories", function: "pullRequestConversation", args: { number: 12 } }),
+    conversation,
+  );
+  expect(await run(() => client.pullRequestConversation(12))).toEqual(
+    Result.succeed({
+      status: "found",
+      pullRequest: { number: 12, title: "Fix links", maybeBody: Option.none(), state: "open", url: "https://github.com/acme/skills/pull/12" },
+      account: { login: "jive-acme" },
+      comments: [
+        {
+          id: "901",
+          maybeAuthor: Option.some("ana"),
+          body: "@clanker why?",
+          createdAt: 1,
+          updatedAt: 1,
+          url: "https://github.com/acme/skills/pull/12#issuecomment-901",
+          byConnection: false,
+          maybeKey: Option.none(),
+          reactions: [{ reaction: "eyes", maybeBy: Option.some("jive-acme") }],
+        },
+        {
+          id: "902",
+          maybeAuthor: Option.none(),
+          body: "gone",
+          createdAt: 2,
+          updatedAt: 3,
+          url: "https://github.com/acme/skills/pull/12#issuecomment-902",
+          byConnection: false,
+          maybeKey: Option.none(),
+          reactions: [{ reaction: "+1", maybeBy: Option.none() }],
+        },
+      ],
+    }),
+  );
+  expect(await run(() => answering(Option.none(), { status: "missing" }).pullRequestConversation(99))).toEqual(Result.succeed({ status: "missing" }));
+});
+
+test("rejects a conversation whose reaction no git host has", async () => {
+  const unknown = parseAnswer(
+    `{"status":"found","pullRequest":{"number":12,"title":"t","body":null,"state":"open","url":"u"},"account":{"login":"a"},"comments":[{"id":"1","author":"a","body":"b","createdAt":1,"updatedAt":1,"url":"u","byConnection":false,"key":null,"reactions":[{"reaction":"party","by":"a"}]}]}`,
+  );
+  const result = await run(() => answering(Option.none(), unknown).pullRequestConversation(12));
+  expect(Result.isFailure(result) && result.failure).toMatchObject({ _tag: "InvalidGitHostAnswer", operation: "pullRequestConversation" });
+});
+
+test.each([
+  { name: "posts a new reply", answer: { status: "posted", comment: "903", url: "https://github.com/acme/skills/pull/12#issuecomment-903" } },
+  {
+    name: "answers the reply already posted under the key",
+    answer: { status: "alreadyPosted", comment: "903", url: "https://github.com/acme/skills/pull/12#issuecomment-903" },
+  },
+  { name: "answers a missing pull request", answer: { status: "missing" } },
+])("replies on a pull request under a key: $name", async ({ answer }) => {
+  const client = answering(
+    Option.some({ resource: "skills", module: "repositories", function: "replyToPullRequest", args: { number: 12, key: "reply:901", body: "🤖: Because." } }),
+    answer,
+  );
+  expect(await run(() => client.replyToPullRequest({ number: 12, key: "reply:901", body: "🤖: Because." }))).toEqual(Result.succeed(answer));
+});
+
+test("edits only the connection's own comment, reacts as the connection, and reads an account's role", async () => {
+  const edit = answering(
+    Option.some({ resource: "skills", module: "repositories", function: "editPullRequestComment", args: { comment: "903", body: "🤖: Done in" } }),
+    { status: "notOwn" },
+  );
+  expect(await run(() => edit.editPullRequestComment({ comment: "903", body: "🤖: Done in" }))).toEqual(Result.succeed({ status: "notOwn" }));
+  const react = answering(
+    Option.some({ resource: "skills", module: "repositories", function: "reactToPullRequestComment", args: { comment: "901", reaction: "eyes", on: false } }),
+    { status: "reacted" },
+  );
+  expect(await run(() => react.reactToPullRequestComment({ comment: "901", reaction: "eyes", on: false }))).toEqual(Result.succeed({ status: "reacted" }));
+  const role = answering(Option.some({ resource: "skills", module: "repositories", function: "accountPermission", args: { login: "ana" } }), {
+    status: "found",
+    role: "write",
+  });
+  expect(await run(() => role.accountPermission("ana"))).toEqual(Result.succeed({ status: "found", role: "write" }));
+  const result = await run(() => answering(Option.none(), { status: "found", role: "maintain" }).accountPermission("ana"));
+  expect(Result.isFailure(result) && result.failure).toMatchObject({ _tag: "InvalidGitHostAnswer", operation: "accountPermission" });
+});

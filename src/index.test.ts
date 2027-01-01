@@ -13,10 +13,14 @@ import {
 import * as providerModule from "./index";
 import {
   gitHost,
+  pullRequestCommentEventPayload,
+  pullRequestCommentReactionEventPayload,
   pullRequestEventPayload,
   pushEventPayload,
   type GitHostComponentApi,
   type GitHostPipelineIdentity,
+  type PullRequestCommentEventPayload,
+  type PullRequestCommentReactionEventPayload,
   type PullRequestEventPayload,
   type PushEventPayload,
 } from "./index";
@@ -108,6 +112,40 @@ describe("jive-abstract-resource-provider contract validation", () => {
               },
             },
           },
+          {
+            name: "pull_request.comment.created",
+            description: "A conversation comment was posted on a pull request.",
+            payload: {
+              type: "object" as const,
+              value: {
+                repository: { fieldType: { type: "string" as const }, optional: false },
+                prNumber: { fieldType: { type: "number" as const }, optional: false },
+                commentId: { fieldType: { type: "string" as const }, optional: false },
+                author: { fieldType: { type: "string" as const }, optional: false },
+                url: { fieldType: { type: "string" as const }, optional: false },
+              },
+            },
+          },
+          {
+            name: "pull_request.comment.reacted",
+            description: "An account reacted to a comment the connection posted on a pull request.",
+            payload: {
+              type: "object" as const,
+              value: {
+                repository: { fieldType: { type: "string" as const }, optional: false },
+                prNumber: { fieldType: { type: "number" as const }, optional: false },
+                commentId: { fieldType: { type: "string" as const }, optional: false },
+                reaction: {
+                  fieldType: {
+                    type: "union" as const,
+                    value: ["+1", "-1", "laugh", "confused", "heart", "hooray", "rocket", "eyes"].map((value) => ({ type: "literal" as const, value })),
+                  },
+                  optional: false,
+                },
+                by: { fieldType: { type: "string" as const }, optional: false },
+              },
+            },
+          },
         ]),
       },
       { name: "pullRequest", events: Option.none() },
@@ -135,7 +173,23 @@ describe("repository pull request events", () => {
   test("repository declares pull_request.opened and pull_request.synchronize with the expected Convex payload fields", () => {
     const { organization, repository, pullRequest } = gitHost.resourceTypes;
 
-    expect(Object.keys(repository.events)).toEqual(["pull_request.opened", "pull_request.synchronize", "push"]);
+    expect(Object.keys(repository.events)).toEqual([
+      "pull_request.opened",
+      "pull_request.synchronize",
+      "push",
+      "pull_request.comment.created",
+      "pull_request.comment.reacted",
+    ]);
+    expect(repository.events["pull_request.comment.created"]).toEqual({
+      description: "A conversation comment was posted on a pull request.",
+      payload: pullRequestCommentEventPayload,
+    });
+    expect(repository.events["pull_request.comment.reacted"]).toEqual({
+      description: "An account reacted to a comment the connection posted on a pull request.",
+      payload: pullRequestCommentReactionEventPayload,
+    });
+    expect(Object.keys(pullRequestCommentEventPayload.fields)).toEqual(["repository", "prNumber", "commentId", "author", "url"]);
+    expect(Object.keys(pullRequestCommentReactionEventPayload.fields)).toEqual(["repository", "prNumber", "commentId", "reaction", "by"]);
     expect(repository.events.push).toEqual({
       description: "A branch of a repository moved: commits were pushed to it, or it was forced, made or deleted.",
       payload: pushEventPayload,
@@ -194,8 +248,16 @@ describe("repository pull request events", () => {
       draft: boolean;
     };
 
-    expectTypeOf<EventNamesOf<RepositoryType>>().toEqualTypeOf<"pull_request.opened" | "pull_request.synchronize" | "push">();
+    expectTypeOf<EventNamesOf<RepositoryType>>().toEqualTypeOf<
+      "pull_request.opened" | "pull_request.synchronize" | "push" | "pull_request.comment.created" | "pull_request.comment.reacted"
+    >();
     expectTypeOf<EventPayloadOf<RepositoryType, "push">>().toEqualTypeOf<PushEventPayload>();
+    expectTypeOf<EventPayloadOf<RepositoryType, "pull_request.comment.created">>().toEqualTypeOf<PullRequestCommentEventPayload>();
+    expectTypeOf<PullRequestCommentEventPayload>().toEqualTypeOf<{ repository: string; prNumber: number; commentId: string; author: string; url: string }>();
+    expectTypeOf<EventPayloadOf<RepositoryType, "pull_request.comment.reacted">>().toEqualTypeOf<PullRequestCommentReactionEventPayload>();
+    expectTypeOf<PullRequestCommentReactionEventPayload["reaction"]>().toEqualTypeOf<
+      "+1" | "-1" | "laugh" | "confused" | "heart" | "hooray" | "rocket" | "eyes"
+    >();
     expectTypeOf<PushEventPayload>().toEqualTypeOf<{
       repository: string;
       branch: string;
@@ -217,7 +279,18 @@ describe("GitHostComponentApi and GitHostPipelineIdentity", () => {
   test("type-checks component modules, operations, and pipeline identity", () => {
     type Api = GitHostComponentApi;
     type StandardFunction = "create" | "get" | "list" | "update" | "remove";
-    type RepositoryOperation = "archiveLink" | "checkRuns" | "defaultBranchHead" | "sourceWriteAccess" | "dispatchLockPreparation" | "commitSource";
+    type RepositoryOperation =
+      | "archiveLink"
+      | "checkRuns"
+      | "defaultBranchHead"
+      | "sourceWriteAccess"
+      | "dispatchLockPreparation"
+      | "commitSource"
+      | "pullRequestConversation"
+      | "replyToPullRequest"
+      | "editPullRequestComment"
+      | "reactToPullRequestComment"
+      | "accountPermission";
     type PullRequestOperation = "files" | "comment" | "merge";
     type OrganizationOperation = "sourceToken" | "revokeToken";
     type FoundPullRequest = Extract<FunctionReturnType<Api["pullRequests"]["get"]>, { status: "found" }>["resource"];
@@ -398,7 +471,7 @@ describe("what a grant on a git host is checked against", () => {
   test("each function needs its permission", () => {
     expect(organization.permissions).toEqual(["read", "administer", "write-source"]);
     expect(organization.requires).toEqual({ create: "administer", get: "read", list: "read", update: "administer", remove: "administer" });
-    expect(repository.permissions).toEqual(["read", "provision", "administer", "write-source"]);
+    expect(repository.permissions).toEqual(["read", "provision", "administer", "write-source", "comment"]);
     expect(repository.requires).toEqual({ create: "provision", get: "read", list: "read", update: "administer", remove: "administer" });
     expect(pullRequest.permissions).toEqual(["read", "write-source", "comment", "merge"]);
     expect(pullRequest.requires).toEqual({ create: "write-source", get: "read", list: "read", update: "write-source", remove: "write-source" });
@@ -429,10 +502,17 @@ describe("what a grant on a git host is checked against", () => {
         "Read the default branch head commit and download source archives",
         "Read check runs for branches, tags, and commits",
         "Check whether the connected account has write access to repository source",
+        "Read the conversation comments and reactions of the repository's pull requests",
+        "Read an account's role on the repository",
       ],
       provision: ["Create repositories with a protected default branch"],
       administer: ["Rename repositories and change their visibility", "Enable default branch protection and signed commits", "Delete repositories"],
       "write-source": ["Commit file additions, updates, and deletions to a branch", "Dispatch lock-preparation workflow runs"],
+      comment: [
+        "Post conversation comments on the repository's pull requests, once per key",
+        "Edit comments the connected account posted",
+        "Add and remove the connected account's reactions on pull request comments",
+      ],
     });
     expect(pullRequest.permissionCapabilities).toEqual({
       read: ["Read pull request details and list open pull requests", "Read changed files and diffs for a pull request"],
@@ -462,6 +542,11 @@ describe("what a grant on a git host is checked against", () => {
       { name: "sourceWriteAccess", requires: "read", authorizeOn: "resource", idArguments: [] },
       { name: "dispatchLockPreparation", requires: "write-source", authorizeOn: "resource", idArguments: [] },
       { name: "commitSource", requires: "write-source", authorizeOn: "resource", idArguments: [] },
+      { name: "pullRequestConversation", requires: "read", authorizeOn: "resource", idArguments: [] },
+      { name: "replyToPullRequest", requires: "comment", authorizeOn: "resource", idArguments: [] },
+      { name: "editPullRequestComment", requires: "comment", authorizeOn: "resource", idArguments: [] },
+      { name: "reactToPullRequestComment", requires: "comment", authorizeOn: "resource", idArguments: [] },
+      { name: "accountPermission", requires: "read", authorizeOn: "resource", idArguments: [] },
     ]);
     const pullRequestDefinitions: Readonly<Record<string, OperationDefinition>> = pullRequest.operations;
     expect(
