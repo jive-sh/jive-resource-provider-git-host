@@ -419,7 +419,13 @@ const accepts = (validator: SerializedValidator, value: unknown): boolean => {
           Option.match(Option.fromUndefinedOr(validator.value[key]), { onNone: () => false, onSome: (field) => accepts(field.fieldType, element) }),
         )
       );
-    default:
+    case "bigint":
+    case "commitTs":
+    case "bytes":
+    case "any":
+    case "id":
+    case "record":
+    case "function":
       return false;
   }
 };
